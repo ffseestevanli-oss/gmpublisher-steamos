@@ -26,12 +26,83 @@ Kirigami.Dialog {
 	property string contentPath: ""
 	property string problem: ""
 
+	// A new item that's closed without publishing is kept as a draft on My Workshop (see Backend.saveDraft)
+	property string draftId: ""
+	property bool submitted: false
+	// The draft being published, deleted once Steam has the item
+	property string publishingDraftId: ""
+
 	title: creating ? "New Workshop item" : "Edit “" + item.title + "”"
 	padding: Kirigami.Units.largeSpacing
 	preferredWidth: Kirigami.Units.gridUnit * 34
+	// Only Cancel, the close button and Escape close it, so a stray click outside doesn't lose the form
+	closePolicy: Controls.Popup.CloseOnEscape
+
+	onClosed: {
+		if (creating && !submitted)
+			saveDraft()
+	}
+
+	Connections {
+		target: dialog.task
+		function onBusyChanged() {
+			if (dialog.task.busy || dialog.publishingDraftId === "")
+				return
+			if (dialog.task.created && dialog.task.publishedId !== "")
+				applicationWindow().backend.deleteDraft(dialog.publishingDraftId)
+			dialog.publishingDraftId = ""
+		}
+	}
+
+	// True when a new item has nothing worth keeping
+	function isBlank() {
+		return titleField.text.trim() === "" && descriptionField.text.trim() === "" && contentPath === ""
+			&& previewPath === "" && addonType === "" && tags.length === 0
+	}
+
+	function saveDraft() {
+		const backend = applicationWindow().backend
+		if (isBlank()) {
+			// Emptying a draft and cancelling throws it away
+			if (draftId !== "")
+				backend.deleteDraft(draftId)
+			return
+		}
+		if (draftId === "")
+			draftId = Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36)
+		backend.saveDraft(JSON.stringify({
+			id: draftId,
+			saved: Math.floor(Date.now() / 1000),
+			title: titleField.text,
+			description: descriptionField.text,
+			type: addonType,
+			tags: tags,
+			visibility: visibilityBox.currentIndex,
+			content: contentKind,
+			contentPath: contentPath,
+			preview: previewPath
+		}))
+	}
+
+	// Picks up a draft saved by saveDraft
+	function openDraft(draft) {
+		openFor(null)
+		draftId = draft.id
+		titleField.text = draft.title || ""
+		descriptionField.text = draft.description || ""
+		addonType = types.includes(draft.type) ? draft.type : ""
+		tags = (draft.tags || []).filter(t => allTags.includes(t)).slice(0, 2)
+		visibilityBox.currentIndex = draft.visibility || 0
+		const contentIndex = contentBox.indexOfValue(draft.content || "folder")
+		contentBox.currentIndex = contentIndex < 0 ? 0 : contentIndex
+		contentPath = draft.contentPath || ""
+		previewPath = draft.preview || ""
+	}
 
 	function openFor(workshopItem) {
 		item = workshopItem
+		draftId = ""
+		submitted = false
 		const itemTags = workshopItem ? workshopItem.tags.map(t => t.toLowerCase()) : []
 		originalType = itemTags.find(t => types.includes(t)) || ""
 		originalTags = itemTags.filter(t => allTags.includes(t))
@@ -117,6 +188,12 @@ Kirigami.Dialog {
 			request.type = addonType
 			request.tags = tags
 		}
+		// Keep the draft until Steam has the item, so a failed publish loses nothing
+		if (creating) {
+			saveDraft()
+			publishingDraftId = draftId
+		}
+		submitted = true
 		task.submit(JSON.stringify(request))
 		close()
 	}

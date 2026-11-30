@@ -10,6 +10,8 @@ Kirigami.ScrollablePage {
 
 	readonly property var backend: applicationWindow().backend
 	readonly property var items: JSON.parse(backend.myItemsJson)
+	// New items that were cancelled before publishing, shown first with a Draft badge
+	readonly property var drafts: JSON.parse(backend.draftsJson).map(d => Object.assign({}, d, { draft: true, title: d.title || "" }))
 	readonly property var visibilityNames: ({ "public": "Public", "friends": "Friends only", "unlisted": "Unlisted", "private": "Private" })
 	readonly property var rainbow: applicationWindow().rainbow
 	property string filter: ""
@@ -35,6 +37,38 @@ Kirigami.ScrollablePage {
 	DownloadDialog {
 		id: downloader
 		task: task
+	}
+	Kirigami.PromptDialog {
+		id: deleteDraftPrompt
+		property var draft: null
+		title: "Delete this draft?"
+		subtitle: "“" + (draft && draft.title !== "" ? draft.title : "Untitled draft") + "” hasn't been published, so this can't be undone. Your addon folder and files aren't touched."
+		closePolicy: Controls.Popup.CloseOnEscape
+		standardButtons: Kirigami.Dialog.NoButton
+		customFooterActions: [
+			Kirigami.Action {
+				text: "Delete draft"
+				icon.name: "edit-delete"
+				onTriggered: {
+					page.backend.deleteDraft(deleteDraftPrompt.draft.id)
+					deleteDraftPrompt.close()
+				}
+			},
+			Kirigami.Action {
+				text: "Keep it"
+				icon.name: "dialog-cancel"
+				onTriggered: deleteDraftPrompt.close()
+			}
+		]
+	}
+
+	function openCard(data) {
+		if (task.busy)
+			return
+		if (data.draft)
+			editor.openDraft(data)
+		else
+			editor.openFor(data)
 	}
 
 	actions: [
@@ -95,7 +129,7 @@ Kirigami.ScrollablePage {
 
 	GridView {
 		id: grid
-		model: page.items.filter(item => item.title.toLowerCase().includes(page.filter) || item.id.includes(page.filter))
+		model: page.drafts.concat(page.items).filter(item => item.title.toLowerCase().includes(page.filter) || (!item.draft && item.id.includes(page.filter)))
 		leftMargin: Kirigami.Units.largeSpacing * 2
 		rightMargin: Kirigami.Units.largeSpacing * 2
 		bottomMargin: Kirigami.Units.largeSpacing * 2
@@ -112,6 +146,8 @@ Kirigami.ScrollablePage {
 			id: card
 			required property var modelData
 			required property int index
+			readonly property bool isDraft: modelData.draft === true
+			readonly property string displayTitle: modelData.title !== "" ? modelData.title : "Untitled draft"
 			readonly property color accent: page.rainbow.color(index)
 			width: GridView.view.cellWidth
 			height: GridView.view.cellHeight
@@ -123,7 +159,7 @@ Kirigami.ScrollablePage {
 			rightInset: Kirigami.Units.smallSpacing
 			hoverEnabled: true
 
-			Accessible.name: modelData.title
+			Accessible.name: isDraft ? "Draft: " + displayTitle : displayTitle
 
 			background: Rectangle {
 				radius: Kirigami.Units.largeSpacing * 1.5
@@ -150,7 +186,9 @@ Kirigami.ScrollablePage {
 					Image {
 						id: thumb
 						anchors.fill: parent
-						source: card.modelData.previewUrl
+						source: card.isDraft
+							? (card.modelData.preview ? applicationWindow().pathToUrl(card.modelData.preview) : "")
+							: card.modelData.previewUrl
 						sourceSize.width: width
 						fillMode: Image.PreserveAspectCrop
 						asynchronous: true
@@ -160,7 +198,7 @@ Kirigami.ScrollablePage {
 						width: Kirigami.Units.iconSizes.large
 						height: width
 						visible: thumb.status !== Image.Ready
-						source: "package-x-generic"
+						source: card.isDraft ? "document-edit" : "package-x-generic"
 					}
 					Controls.Label {
 						anchors.top: parent.top
@@ -170,8 +208,8 @@ Kirigami.ScrollablePage {
 						rightPadding: Kirigami.Units.smallSpacing * 2
 						topPadding: Kirigami.Units.smallSpacing / 2
 						bottomPadding: Kirigami.Units.smallSpacing / 2
-						text: page.visibilityNames[card.modelData.visibility]
-						color: card.modelData.visibility === "public" ? "#9fe8b8" : "#ffd27a"
+						text: card.isDraft ? "Draft" : page.visibilityNames[card.modelData.visibility]
+						color: card.isDraft ? "#9fd4ff" : card.modelData.visibility === "public" ? "#9fe8b8" : "#ffd27a"
 						font.pixelSize: Kirigami.Theme.smallFont.pixelSize
 						font.weight: Font.Bold
 						background: Rectangle {
@@ -183,16 +221,19 @@ Kirigami.ScrollablePage {
 				Controls.Label {
 					Layout.fillWidth: true
 					Layout.topMargin: Kirigami.Units.smallSpacing
-					text: card.modelData.title
+					text: card.displayTitle
 					font.weight: Font.DemiBold
+					font.italic: card.isDraft && card.modelData.title === ""
 					wrapMode: Text.Wrap
 					maximumLineCount: 2
 					elide: Text.ElideRight
 				}
 				Controls.Label {
 					Layout.fillWidth: true
-					text: applicationWindow().formatSize(card.modelData.size)
-						+ "  ·  ▲ " + card.modelData.upvotes + "  ▼ " + card.modelData.downvotes
+					text: card.isDraft
+						? (card.modelData.contentPath ? card.modelData.contentPath.substring(card.modelData.contentPath.lastIndexOf("/") + 1) : "No files chosen yet")
+						: applicationWindow().formatSize(card.modelData.size)
+							+ "  ·  ▲ " + card.modelData.upvotes + "  ▼ " + card.modelData.downvotes
 					color: page.rainbow.muted
 					font: Kirigami.Theme.smallFont
 					elide: Text.ElideRight
@@ -206,7 +247,7 @@ Kirigami.ScrollablePage {
 
 					Controls.Label {
 						Layout.fillWidth: true
-						text: "Updated " + new Date(card.modelData.updated * 1000).toLocaleDateString(Qt.locale(), Locale.ShortFormat)
+						text: (card.isDraft ? "Saved " : "Updated ") + new Date((card.isDraft ? card.modelData.saved : card.modelData.updated) * 1000).toLocaleDateString(Qt.locale(), Locale.ShortFormat)
 						color: page.rainbow.muted
 						font: Kirigami.Theme.smallFont
 						elide: Text.ElideRight
@@ -216,11 +257,24 @@ Kirigami.ScrollablePage {
 						text: "Edit…"
 						display: Controls.AbstractButton.IconOnly
 						enabled: !task.busy
-						Controls.ToolTip.text: "Edit or update"
+						Controls.ToolTip.text: card.isDraft ? "Continue this draft" : "Edit or update"
 						Controls.ToolTip.visible: hovered
-						onClicked: editor.openFor(card.modelData)
+						onClicked: page.openCard(card.modelData)
 					}
 					Controls.ToolButton {
+						visible: card.isDraft
+						icon.name: "edit-delete"
+						text: "Delete draft"
+						display: Controls.AbstractButton.IconOnly
+						Controls.ToolTip.text: text
+						Controls.ToolTip.visible: hovered
+						onClicked: {
+							deleteDraftPrompt.draft = card.modelData
+							deleteDraftPrompt.open()
+						}
+					}
+					Controls.ToolButton {
+						visible: !card.isDraft
 						icon.name: "download"
 						text: "Download…"
 						display: Controls.AbstractButton.IconOnly
@@ -230,6 +284,7 @@ Kirigami.ScrollablePage {
 						onClicked: downloader.openFor(card.modelData.id, card.modelData.title)
 					}
 					Controls.ToolButton {
+						visible: !card.isDraft
 						icon.name: "internet-web-browser"
 						text: "Open in Steam"
 						display: Controls.AbstractButton.IconOnly
@@ -241,7 +296,7 @@ Kirigami.ScrollablePage {
 				}
 			}
 
-			onClicked: if (!task.busy) editor.openFor(modelData)
+			onClicked: page.openCard(modelData)
 		}
 
 		Kirigami.PlaceholderMessage {
@@ -254,7 +309,7 @@ Kirigami.ScrollablePage {
 				: "You haven't published any addons yet"
 			explanation: !page.backend.connected
 				? "Start Steam and sign in to see the addons you've published."
-				: page.filter !== "" ? "" : "Choose New item to publish an addon folder or a GMA."
+				: page.filter !== "" ? "" : "Choose New item to publish an addon folder or a GMA. If you cancel, it's kept here as a draft."
 		}
 	}
 }

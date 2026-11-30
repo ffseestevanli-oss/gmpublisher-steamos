@@ -31,6 +31,8 @@ pub mod qobject {
 		#[qproperty(QString, my_items_json)]
 		#[qproperty(bool, loading_my_items)]
 		#[qproperty(QString, my_items_error)]
+		// JSON array of unpublished new items saved from the editor (see settings::drafts)
+		#[qproperty(QString, drafts_json)]
 		type Backend = super::BackendRust;
 
 		#[qinvokable]
@@ -47,6 +49,13 @@ pub mod qobject {
 
 		#[qinvokable]
 		fn refresh_my_items(self: Pin<&mut Backend>);
+
+		// Saves a draft (a JSON object with an `id`), replacing the one with the same id
+		#[qinvokable]
+		fn save_draft(self: Pin<&mut Backend>, draft: &QString);
+
+		#[qinvokable]
+		fn delete_draft(self: Pin<&mut Backend>, id: &QString);
 	}
 
 	impl cxx_qt::Threading for Backend {}
@@ -76,6 +85,7 @@ pub struct BackendRust {
 	my_items_json: QString,
 	loading_my_items: bool,
 	my_items_error: QString,
+	drafts_json: QString,
 	started: bool,
 }
 
@@ -97,6 +107,7 @@ impl Default for BackendRust {
 			my_items_json: QString::from("[]"),
 			loading_my_items: false,
 			my_items_error: QString::default(),
+			drafts_json: QString::from(json(&settings::drafts()).as_str()),
 			started: false,
 		}
 	}
@@ -195,6 +206,26 @@ impl qobject::Backend {
 				}
 			});
 		});
+	}
+
+	fn save_draft(self: Pin<&mut Self>, draft: &QString) {
+		let Ok(draft) = serde_json::from_str::<serde_json::Value>(&draft.to_string()) else { return };
+		let Some(id) = draft.get("id").and_then(|id| id.as_str()).filter(|id| !id.is_empty()).map(str::to_owned) else { return };
+		// The latest save goes to the front
+		let mut drafts: Vec<_> = settings::drafts().into_iter().filter(|d| d.get("id").and_then(|i| i.as_str()) != Some(id.as_str())).collect();
+		drafts.insert(0, draft);
+		self.save_drafts(drafts);
+	}
+
+	fn delete_draft(self: Pin<&mut Self>, id: &QString) {
+		let id = id.to_string();
+		let drafts = settings::drafts().into_iter().filter(|d| d.get("id").and_then(|i| i.as_str()) != Some(id.as_str())).collect();
+		self.save_drafts(drafts);
+	}
+
+	fn save_drafts(self: Pin<&mut Self>, drafts: Vec<serde_json::Value>) {
+		settings::set_drafts(&drafts);
+		self.set_drafts_json(QString::from(json(&drafts).as_str()));
 	}
 
 	fn save_projects(self: Pin<&mut Self>, projects: Vec<String>) {
