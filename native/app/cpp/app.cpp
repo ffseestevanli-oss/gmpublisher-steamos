@@ -29,12 +29,24 @@ void gmpublisher_set_steam_pid(pid_t pid)
 	steamPid.store(pid, std::memory_order_relaxed);
 }
 
+// The thread that connects to Steam and runs its callbacks
+static thread_local bool steamThread = false;
+
+void gmpublisher_steam_thread()
+{
+	steamThread = true;
+}
+
 // Takes the C library's place for every library in the process, because the executable's own functions are found
-// first. Everyone gets the real process ID except Steam's libraries, which are recognised by who is calling.
+// first. Everyone gets the real process ID except Steam's libraries, which are recognised by the thread they are
+// called on or, on any other thread, by who is calling.
 pid_t getpid() noexcept
 {
 	const pid_t forSteam = steamPid.load(std::memory_order_relaxed);
 	if (forSteam != 0) {
+		if (steamThread) {
+			return forSteam;
+		}
 		Dl_info caller;
 		if (dladdr(__builtin_return_address(0), &caller) != 0 && caller.dli_fname != nullptr) {
 			const char *slash = std::strrchr(caller.dli_fname, '/');
