@@ -1,9 +1,13 @@
 use std::{
 	fs,
+	os::fd::RawFd,
 	path::PathBuf,
-	sync::OnceLock,
+	sync::{
+		atomic::{AtomicBool, Ordering},
+		Mutex, OnceLock,
+	},
 	thread,
-	time::Duration,
+	time::{Duration, Instant},
 };
 
 use steamworks::{AppId, Client};
@@ -11,6 +15,12 @@ use steamworks::{AppId, Client};
 pub const GMOD_APP_ID: AppId = AppId(4000);
 
 static CLIENT: OnceLock<Client> = OnceLock::new();
+
+/// Set when the app is closing, so the Steam thread stops and tells Steam we're done.
+static CLOSING: AtomicBool = AtomicBool::new(false);
+/// Whether Steam has been told we're done, so it's only told once.
+static RELEASED: AtomicBool = AtomicBool::new(false);
+static THREAD: Mutex<Option<thread::JoinHandle<()>>> = Mutex::new(None);
 
 /// The Steam client, once connected. Its callbacks are pumped by the thread `connect` starts, so
 /// other threads can make calls and wait for the results.
@@ -34,18 +44,27 @@ pub fn connect(
 	on_connected: impl FnOnce(SteamInfo) + Send + 'static,
 	on_avatar: impl FnOnce(PathBuf) + Send + 'static,
 ) {
-	thread::spawn(move || {
+	let handle = thread::spawn(move || {
 		let (client, single) = loop {
+			if closing() {
+				return;
+			}
 			match Client::init_app(GMOD_APP_ID) {
 				Ok(connection) => break connection,
 				Err(_) => {
 					on_waiting();
-					thread::sleep(Duration::from_secs(2));
+					for _ in 0..20 {
+						if closing() {
+							return;
+						}
+						thread::sleep(Duration::from_millis(100));
+					}
 				}
 			}
 		};
 
 		let _ = CLIENT.set(client.clone());
+		keep_connection_from_children();
 		let gmod_dir = PathBuf::from(client.apps().app_install_dir(GMOD_APP_ID));
 		on_connected(SteamInfo {
 			persona: client.friends().name(),
@@ -58,7 +77,13 @@ pub fn connect(
 		let me = client.friends().get_friend(client.user().steam_id());
 		let mut on_avatar = Some(on_avatar);
 		for tick in 0u32.. {
+			if closing() {
+				break;
+			}
 			single.run_callbacks();
+			if tick % 40 == 0 {
+				keep_connection_from_children();
+			}
 			if tick % 20 == 0 && tick <= 20 * 30 {
 				if let Some(rgba) = me.large_avatar() {
 					if let (Some(path), Some(on_avatar)) = (save_avatar(&rgba, 184), on_avatar.take()) {
@@ -68,7 +93,69 @@ pub fn connect(
 			}
 			thread::sleep(Duration::from_millis(50));
 		}
+
+		// Nothing else is pumping callbacks now, so this is the safe place to let go of Steam
+		release();
 	});
+	*THREAD.lock().unwrap() = Some(handle);
+}
+
+extern "C" {
+	/// From libsteam_api, which the steamworks crate links. The crate only calls this when its last
+	/// `Client` is dropped, which never happens here: one is kept for the life of the app.
+	fn SteamAPI_Shutdown();
+}
+
+fn closing() -> bool {
+	CLOSING.load(Ordering::SeqCst)
+}
+
+/// Tells Steam that this app is done with Garry's Mod. Steam only shows Garry's Mod as running
+/// for as long as it thinks we're still connected, and it can't always tell that we've gone by
+/// itself: a program we opened (a browser, a file manager) can still hold our connection, and
+/// inside a sandbox Steam can't see our process end. Saying so is the only reliable way.
+fn release() {
+	if CLIENT.get().is_some() && !RELEASED.swap(true, Ordering::SeqCst) {
+		unsafe { SteamAPI_Shutdown() };
+	}
+}
+
+/// Disconnects from Steam as the app closes. Call it once the window is gone, right before the
+/// process exits; nothing may use Steam afterwards.
+pub fn shutdown() {
+	CLOSING.store(true, Ordering::SeqCst);
+
+	// Steam is given a moment to answer, but a stuck Steam must never keep a closed app alive
+	thread::spawn(|| {
+		thread::sleep(Duration::from_secs(8));
+		unsafe { libc::_exit(0) };
+	});
+
+	// The Steam thread lets go by itself when it sees we're closing
+	if let Some(handle) = THREAD.lock().unwrap().take() {
+		let deadline = Instant::now() + Duration::from_secs(3);
+		while !handle.is_finished() && Instant::now() < deadline {
+			thread::sleep(Duration::from_millis(10));
+		}
+	}
+	// ...unless it's stuck inside a Steam call, in which case do it from here
+	release();
+}
+
+/// Marks every file this process has open as not to be handed to the programs it starts. The
+/// connection to Steam is one of those files, and a browser or file manager opened from the app
+/// would otherwise keep it open, and Garry's Mod "running", for as long as it stays open itself.
+fn keep_connection_from_children() {
+	let Ok(open) = fs::read_dir("/proc/self/fd") else { return };
+	let fds: Vec<RawFd> = open.flatten().filter_map(|entry| entry.file_name().to_str()?.parse().ok()).collect();
+	for fd in fds.into_iter().filter(|fd| *fd > 2) {
+		unsafe {
+			let flags = libc::fcntl(fd, libc::F_GETFD);
+			if flags != -1 && flags & libc::FD_CLOEXEC == 0 {
+				libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
+			}
+		}
+	}
 }
 
 /// Saves a square RGBA image from Steam as a BMP, which Qt reads without any extra plugins.

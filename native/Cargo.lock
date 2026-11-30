@@ -379,6 +379,7 @@ dependencies = [
  "cxx-qt-lib",
  "dirs",
  "gmpublisher-core",
+ "libc",
  "regex",
  "serde",
  "serde_json",

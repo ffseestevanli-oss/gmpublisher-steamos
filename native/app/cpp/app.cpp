@@ -7,8 +7,45 @@
 #include <QPalette>
 #include <QQmlApplicationEngine>
 #include <QQuickStyle>
+#include <QSocketNotifier>
 #include <QStandardPaths>
 #include <QUrl>
+
+#include <csignal>
+#include <fcntl.h>
+#include <unistd.h>
+
+// Being asked to stop (Ctrl+C, kill, logging out, the terminal closing) closes the app the same way as its
+// window's close button, so it still tells Steam it's done. Otherwise Steam goes on showing Garry's Mod as running.
+static int quitPipe[2] = {-1, -1};
+
+static void onQuitSignal(int)
+{
+	// Only async-signal-safe calls are allowed here: wake the event loop and let it do the quitting
+	const char byte = 1;
+	[[maybe_unused]] const ssize_t written = write(quitPipe[1], &byte, 1);
+}
+
+static void quitOnSignals(QApplication &app)
+{
+	if (pipe2(quitPipe, O_CLOEXEC | O_NONBLOCK) != 0) {
+		return;
+	}
+	auto *notifier = new QSocketNotifier(quitPipe[0], QSocketNotifier::Read, &app);
+	QObject::connect(notifier, &QSocketNotifier::activated, &app, [notifier]() {
+		notifier->setEnabled(false);
+		QCoreApplication::quit();
+	});
+
+	struct sigaction action = {};
+	action.sa_handler = onQuitSignal;
+	sigemptyset(&action.sa_mask);
+	// One polite request each; if the app is too stuck to quit, asking again stops it the usual way
+	action.sa_flags = SA_RESTART | SA_RESETHAND;
+	for (const int signal : {SIGINT, SIGTERM, SIGHUP}) {
+		sigaction(signal, &action, nullptr);
+	}
+}
 
 // The Steventechno Edition always wears its dark rainbow colours, whatever the desktop's colour scheme is.
 // KDE's styles read colours through KColorScheme, which follows KDE_COLOR_SCHEME_PATH, and everything else
@@ -81,6 +118,7 @@ std::int32_t run_app()
 		QQuickStyle::setStyle(QStringLiteral("org.kde.desktop"));
 	}
 	applyRainbowColors(app);
+	quitOnSignals(app);
 
 	QQmlApplicationEngine engine;
 	QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed, &app, []() { QCoreApplication::exit(1); }, Qt::QueuedConnection);
