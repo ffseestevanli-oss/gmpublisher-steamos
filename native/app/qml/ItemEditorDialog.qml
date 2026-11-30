@@ -34,7 +34,8 @@ Kirigami.Dialog {
 
 	title: creating ? "New Workshop item" : "Edit “" + item.title + "”"
 	padding: Kirigami.Units.largeSpacing
-	preferredWidth: Kirigami.Units.gridUnit * 34
+	// Settings on the left, a tabbed editor on the right
+	preferredWidth: Kirigami.Units.gridUnit * 50
 	// Only Cancel, the close button and Escape close it, so a stray click outside doesn't lose the form
 	closePolicy: Controls.Popup.CloseOnEscape
 
@@ -116,6 +117,8 @@ Kirigami.Dialog {
 		previewPath = ""
 		changeNote.text = ""
 		descriptionTabs.currentIndex = 0
+		// A new item starts with its files, since choosing a folder fills in the rest
+		mainTabs.currentIndex = workshopItem ? 0 : 1
 		problem = ""
 		open()
 	}
@@ -158,6 +161,25 @@ Kirigami.Dialog {
 		return html.replace(/\n*(<\/?(?:h\d|ul|ol|li|pre|blockquote|hr)>)\n*/g, "$1").replace(/\n/g, "<br>")
 	}
 
+	// Wraps the selected description text in a BBCode tag, or inserts the tag around a placeholder
+	function wrapSelection(open, close, placeholder) {
+		descriptionTabs.currentIndex = 0
+		const start = descriptionField.selectionStart
+		const end = descriptionField.selectionEnd
+		const selected = descriptionField.text.substring(start, end) || placeholder
+		descriptionField.remove(start, end)
+		descriptionField.insert(start, open + selected + close)
+		descriptionField.select(start + open.length, start + open.length + selected.length)
+		descriptionField.forceActiveFocus()
+	}
+
+	function toggleTag(tag) {
+		if (tags.includes(tag))
+			tags = tags.filter(t => t !== tag)
+		else if (tags.length < 2)
+			tags = tags.concat([tag])
+	}
+
 	function sameTags(a, b) {
 		return a.length === b.length && a.every(t => b.includes(t))
 	}
@@ -167,8 +189,10 @@ Kirigami.Dialog {
 			return problem = "Give the addon a title."
 		if (addonType === "" && (creating || contentKind !== "keep"))
 			return problem = "Choose the addon's type."
-		if (contentKind !== "keep" && contentPath === "")
+		if (contentKind !== "keep" && contentPath === "") {
+			mainTabs.currentIndex = 1
 			return problem = contentKind === "folder" ? "Choose the addon folder to upload." : "Choose the GMA to upload."
+		}
 
 		const request = {
 			id: creating ? "" : item.id,
@@ -216,6 +240,42 @@ Kirigami.Dialog {
 		onAccepted: dialog.useContent(applicationWindow().urlToPath(selectedFile))
 	}
 
+	// A pill for the type and tag pickers. Chosen ones take a colour from the rainbow.
+	// Inline components can't see the dialog's ids, so the colours are spelled out here.
+	component Chip: Controls.AbstractButton {
+		id: chip
+
+		property color accent: "#20c5ff"
+
+		leftPadding: Kirigami.Units.largeSpacing
+		rightPadding: Kirigami.Units.largeSpacing
+		topPadding: Kirigami.Units.smallSpacing
+		bottomPadding: Kirigami.Units.smallSpacing
+		opacity: enabled ? 1 : 0.4
+
+		contentItem: Controls.Label {
+			text: chip.text
+			color: chip.checked ? chip.accent : Kirigami.Theme.textColor
+			font.weight: chip.checked ? Font.DemiBold : Font.Normal
+			horizontalAlignment: Text.AlignHCenter
+			verticalAlignment: Text.AlignVCenter
+		}
+		background: Rectangle {
+			radius: height / 2
+			color: chip.checked ? "#2a2540" : chip.hovered ? "#221f30" : "transparent"
+			border.width: chip.visualFocus ? 2 : 1
+			border.color: chip.checked || chip.visualFocus ? chip.accent : "#3a3550"
+		}
+	}
+
+	// A small uppercase label above each group in the settings rail
+	component SectionLabel: Controls.Label {
+		color: "#a9a4c4"
+		font.pointSize: Kirigami.Theme.smallFont.pointSize
+		font.weight: Font.DemiBold
+		font.capitalization: Font.AllUppercase
+	}
+
 	ColumnLayout {
 		spacing: Kirigami.Units.largeSpacing
 
@@ -232,195 +292,399 @@ Kirigami.Dialog {
 			text: dialog.problem
 		}
 
-		Kirigami.FormLayout {
+		RowLayout {
 			Layout.fillWidth: true
+			Layout.preferredHeight: Kirigami.Units.gridUnit * 26
+			spacing: Kirigami.Units.largeSpacing
 
-			Controls.ComboBox {
-				id: contentBox
-				Kirigami.FormData.label: "Files:"
-				Layout.fillWidth: true
-				textRole: "text"
-				valueRole: "value"
-				model: (dialog.creating ? [] : [{ text: "Keep the files that are on the Workshop", value: "keep" }]).concat([
-					{ text: "Pack and upload an addon folder", value: "folder" },
-					{ text: "Upload a GMA file", value: "gma" }
-				])
-				onActivated: {
-					dialog.contentPath = ""
-					dialog.problem = ""
-				}
-			}
-			RowLayout {
-				Kirigami.FormData.label: dialog.contentKind === "folder" ? "Addon folder:" : "GMA file:"
-				Layout.fillWidth: true
-				visible: dialog.contentKind !== "keep"
+			// ---- Settings rail: preview, title, visibility, type and tags
+			Controls.ScrollView {
+				id: rail
+				Layout.preferredWidth: Kirigami.Units.gridUnit * 17
+				Layout.fillHeight: true
+				contentWidth: availableWidth
+				Controls.ScrollBar.horizontal.policy: Controls.ScrollBar.AlwaysOff
 
-				Controls.Label {
-					Layout.fillWidth: true
-					text: dialog.contentPath || "None chosen"
-					elide: Text.ElideMiddle
-					opacity: dialog.contentPath === "" ? 0.7 : 1
-				}
-				Controls.Button {
-					text: "Choose…"
-					icon.name: dialog.contentKind === "folder" ? "folder-open" : "document-open"
-					onClicked: (dialog.contentKind === "folder" ? folderDialog : gmaDialog).open()
-				}
-			}
-			Controls.TextField {
-				id: titleField
-				Kirigami.FormData.label: "Title:"
-				Layout.fillWidth: true
-				maximumLength: 128
-			}
-			Controls.ComboBox {
-				Kirigami.FormData.label: "Type:"
-				model: dialog.types
-				currentIndex: model.indexOf(dialog.addonType)
-				displayText: currentIndex < 0 ? "Choose a type" : currentText
-				onActivated: dialog.addonType = currentText
-			}
-			Flow {
-				Kirigami.FormData.label: "Tags (up to two):"
-				Layout.fillWidth: true
-				spacing: Kirigami.Units.smallSpacing
+				ColumnLayout {
+					width: rail.availableWidth
+					spacing: Kirigami.Units.largeSpacing
 
-				Repeater {
-					model: dialog.allTags
-					delegate: Controls.CheckBox {
-						required property string modelData
-						text: modelData
-						checked: dialog.tags.includes(modelData)
-						enabled: checked || dialog.tags.length < 2
-						onToggled: {
-							const tags = dialog.tags.filter(t => t !== modelData)
-							if (checked)
-								tags.push(modelData)
-							dialog.tags = tags
+					// What the Workshop shows now, next to the image that will replace it
+					RowLayout {
+						Layout.fillWidth: true
+						spacing: Kirigami.Units.largeSpacing
+
+						Item {
+							implicitWidth: Kirigami.Units.gridUnit * 6
+							implicitHeight: implicitWidth
+
+							PreviewImage {
+								anchors.fill: parent
+								visible: !dialog.creating && dialog.previewPath === ""
+								source: dialog.creating ? "" : dialog.item.previewUrl
+							}
+							PreviewImage {
+								anchors.fill: parent
+								visible: dialog.creating || dialog.previewPath !== ""
+								source: dialog.previewPath !== "" ? applicationWindow().pathToUrl(dialog.previewPath) : ""
+								highlighted: dialog.previewPath !== ""
+								placeholder: "gmpublisher's icon"
+							}
+							MouseArea {
+								anchors.fill: parent
+								cursorShape: Qt.PointingHandCursor
+								onClicked: previewDialog.open()
+							}
+						}
+						ColumnLayout {
+							Layout.fillWidth: true
+							spacing: Kirigami.Units.smallSpacing
+
+							SectionLabel {
+								text: "Preview image"
+							}
+							Controls.Label {
+								Layout.fillWidth: true
+								text: dialog.previewPath !== ""
+									? dialog.previewPath.substring(dialog.previewPath.lastIndexOf("/") + 1)
+									: dialog.creating ? "None chosen" : "On the Workshop now"
+								color: applicationWindow().rainbow.muted
+								font: Kirigami.Theme.smallFont
+								elide: Text.ElideMiddle
+							}
+							RowLayout {
+								spacing: Kirigami.Units.smallSpacing
+								Controls.Button {
+									text: dialog.previewPath === "" ? "Choose…" : "Change…"
+									icon.name: "insert-image"
+									onClicked: previewDialog.open()
+								}
+								Controls.Button {
+									visible: dialog.previewPath !== ""
+									icon.name: "edit-undo"
+									display: Controls.AbstractButton.IconOnly
+									text: "Undo"
+									Controls.ToolTip.text: dialog.creating ? "Remove the image" : "Keep the image on the Workshop"
+									Controls.ToolTip.visible: hovered
+									onClicked: dialog.previewPath = ""
+								}
+							}
+							Controls.Label {
+								Layout.fillWidth: true
+								text: "PNG, JPEG or GIF, up to 1 MiB"
+								color: applicationWindow().rainbow.muted
+								font: Kirigami.Theme.smallFont
+								wrapMode: Text.Wrap
+							}
+						}
+					}
+
+					ColumnLayout {
+						Layout.fillWidth: true
+						spacing: Kirigami.Units.smallSpacing
+						SectionLabel {
+							text: "Title"
+						}
+						Controls.TextField {
+							id: titleField
+							Layout.fillWidth: true
+							maximumLength: 128
+							placeholderText: "Your addon's name"
+						}
+					}
+
+					ColumnLayout {
+						Layout.fillWidth: true
+						spacing: Kirigami.Units.smallSpacing
+						SectionLabel {
+							text: "Visibility"
+						}
+						Controls.ComboBox {
+							id: visibilityBox
+							Layout.fillWidth: true
+							textRole: "text"
+							valueRole: "value"
+							model: [
+								{ text: dialog.creating ? "Private (default)" : "Keep as it is", value: dialog.creating ? "private" : "" },
+								{ text: "Private", value: "private" },
+								{ text: "Friends only", value: "friends" },
+								{ text: "Unlisted", value: "unlisted" },
+								{ text: "Public", value: "public" }
+							]
+						}
+					}
+
+					ColumnLayout {
+						Layout.fillWidth: true
+						spacing: Kirigami.Units.smallSpacing
+						SectionLabel {
+							text: "Type"
+						}
+						Flow {
+							Layout.fillWidth: true
+							spacing: Kirigami.Units.smallSpacing
+
+							Repeater {
+								model: dialog.types
+								delegate: Chip {
+									required property string modelData
+									required property int index
+									text: modelData
+									accent: applicationWindow().rainbow.textColors[index % applicationWindow().rainbow.textColors.length]
+									checked: dialog.addonType === modelData
+									onClicked: dialog.addonType = modelData
+								}
+							}
+						}
+					}
+
+					ColumnLayout {
+						Layout.fillWidth: true
+						spacing: Kirigami.Units.smallSpacing
+						RowLayout {
+							Layout.fillWidth: true
+							SectionLabel {
+								Layout.fillWidth: true
+								text: "Tags"
+							}
+							SectionLabel {
+								text: dialog.tags.length + " of 2"
+							}
+						}
+						Flow {
+							Layout.fillWidth: true
+							spacing: Kirigami.Units.smallSpacing
+
+							Repeater {
+								model: dialog.allTags
+								delegate: Chip {
+									required property string modelData
+									required property int index
+									text: modelData
+									accent: applicationWindow().rainbow.textColors[(index + 3) % applicationWindow().rainbow.textColors.length]
+									checked: dialog.tags.includes(modelData)
+									enabled: checked || dialog.tags.length < 2
+									onClicked: dialog.toggleTag(modelData)
+								}
+							}
 						}
 					}
 				}
 			}
-			Controls.ComboBox {
-				id: visibilityBox
-				Kirigami.FormData.label: "Visibility:"
-				textRole: "text"
-				valueRole: "value"
-				model: [
-					{ text: dialog.creating ? "Private (default)" : "Keep as it is", value: dialog.creating ? "private" : "" },
-					{ text: "Private", value: "private" },
-					{ text: "Friends only", value: "friends" },
-					{ text: "Unlisted", value: "unlisted" },
-					{ text: "Public", value: "public" }
-				]
+
+			Kirigami.Separator {
+				Layout.fillHeight: true
 			}
-			// What the Workshop shows now, next to the image that will replace it
-			RowLayout {
-				Kirigami.FormData.label: "Preview image:"
+
+			// ---- Tabbed editor: description and change notes, or the files to upload
+			ColumnLayout {
+				Layout.fillWidth: true
+				Layout.fillHeight: true
 				spacing: Kirigami.Units.largeSpacing
 
-				ColumnLayout {
-					visible: !dialog.creating
-					spacing: Kirigami.Units.smallSpacing
-
-					PreviewImage {
-						source: dialog.creating ? "" : dialog.item.previewUrl
-						dimmed: dialog.previewPath !== ""
-					}
-					Controls.Label {
-						text: "On the Workshop now"
-						color: applicationWindow().rainbow.muted
-						font: Kirigami.Theme.smallFont
-					}
-				}
-				Kirigami.Icon {
-					visible: !dialog.creating && dialog.previewPath !== ""
-					source: "go-next"
-					implicitWidth: Kirigami.Units.iconSizes.medium
-					implicitHeight: implicitWidth
-					color: "#ffd400"
-				}
-				ColumnLayout {
-					visible: dialog.creating || dialog.previewPath !== ""
-					spacing: Kirigami.Units.smallSpacing
-
-					PreviewImage {
-						source: dialog.previewPath !== "" ? applicationWindow().pathToUrl(dialog.previewPath) : ""
-						highlighted: dialog.previewPath !== ""
-						placeholder: "gmpublisher's icon"
-					}
-					Controls.Label {
-						Layout.maximumWidth: Kirigami.Units.gridUnit * 8
-						text: dialog.previewPath !== "" ? dialog.previewPath.substring(dialog.previewPath.lastIndexOf("/") + 1) : "No image chosen"
-						color: applicationWindow().rainbow.muted
-						font: Kirigami.Theme.smallFont
-						elide: Text.ElideMiddle
-					}
-				}
-				ColumnLayout {
-					Layout.alignment: Qt.AlignVCenter
-					spacing: Kirigami.Units.smallSpacing
-
-					Controls.Button {
-						text: dialog.previewPath === "" ? "Choose…" : "Change…"
-						icon.name: "insert-image"
-						onClicked: previewDialog.open()
-					}
-					Controls.Button {
-						visible: dialog.previewPath !== ""
-						text: "Undo"
-						icon.name: "edit-undo"
-						onClicked: dialog.previewPath = ""
-					}
-				}
-			}
-			ColumnLayout {
-				Kirigami.FormData.label: "Description:"
-				Layout.fillWidth: true
-				spacing: 0
-
 				Controls.TabBar {
-					id: descriptionTabs
+					id: mainTabs
+					Layout.fillWidth: true
 					Controls.TabButton {
-						text: "Write"
-						width: implicitWidth
+						text: "Description"
+						icon.name: "story-editor"
 					}
 					Controls.TabButton {
-						text: "Preview"
-						width: implicitWidth
+						text: "Files"
+						icon.name: "folder"
 					}
 				}
-				Controls.TextArea {
-					id: descriptionField
-					Layout.fillWidth: true
-					Layout.minimumHeight: Kirigami.Units.gridUnit * 6
-					visible: descriptionTabs.currentIndex === 0
-					wrapMode: TextEdit.Wrap
-					placeholderText: "Shown on the Workshop page. Steam BBCode works here."
-				}
-				// Roughly how Steam will show the BBCode
-				Controls.Frame {
-					Layout.fillWidth: true
-					Layout.minimumHeight: Kirigami.Units.gridUnit * 6
-					visible: descriptionTabs.currentIndex === 1
 
-					Controls.Label {
-						width: parent.width
-						textFormat: Text.RichText
-						wrapMode: Text.Wrap
-						text: descriptionField.text.trim() === "" ? "<i>Nothing to preview yet.</i>" : dialog.bbcodeToHtml(descriptionField.text)
-						onLinkActivated: link => Qt.openUrlExternally(link)
+				StackLayout {
+					Layout.fillWidth: true
+					Layout.fillHeight: true
+					currentIndex: mainTabs.currentIndex
+
+					// Description, with a BBCode toolbar and a preview
+					ColumnLayout {
+						spacing: Kirigami.Units.smallSpacing
+
+						RowLayout {
+							Layout.fillWidth: true
+							spacing: 0
+
+							Repeater {
+								model: [
+									{ icon: "format-text-bold", tip: "Bold", open: "[b]", close: "[/b]", placeholder: "bold text" },
+									{ icon: "format-text-italic", tip: "Italic", open: "[i]", close: "[/i]", placeholder: "italic text" },
+									{ icon: "format-text-underline", tip: "Underline", open: "[u]", close: "[/u]", placeholder: "underlined text" },
+									{ icon: "format-text-strikethrough", tip: "Strikethrough", open: "[strike]", close: "[/strike]", placeholder: "struck text" },
+									{ icon: "format-font-size-more", tip: "Heading", open: "[h1]", close: "[/h1]", placeholder: "Heading" },
+									{ icon: "format-list-unordered", tip: "Bulleted list", open: "[list]\n[*] ", close: "\n[/list]", placeholder: "item" },
+									{ icon: "insert-link", tip: "Link", open: "[url=https://]", close: "[/url]", placeholder: "link text" },
+									{ icon: "view-hidden", tip: "Spoiler", open: "[spoiler]", close: "[/spoiler]", placeholder: "hidden text" }
+								]
+								delegate: Controls.ToolButton {
+									required property var modelData
+									icon.name: modelData.icon
+									text: modelData.tip
+									display: Controls.AbstractButton.IconOnly
+									Controls.ToolTip.text: modelData.tip
+									Controls.ToolTip.visible: hovered
+									Controls.ToolTip.delay: Kirigami.Units.toolTipDelay
+									onClicked: dialog.wrapSelection(modelData.open, modelData.close, modelData.placeholder)
+								}
+							}
+
+							Item {
+								Layout.fillWidth: true
+							}
+
+							Controls.TabBar {
+								id: descriptionTabs
+								Controls.TabButton {
+									text: "Write"
+									width: implicitWidth
+								}
+								Controls.TabButton {
+									text: "Preview"
+									width: implicitWidth
+								}
+							}
+						}
+
+						Controls.ScrollView {
+							Layout.fillWidth: true
+							Layout.fillHeight: true
+							Layout.minimumHeight: Kirigami.Units.gridUnit * 6
+							visible: descriptionTabs.currentIndex === 0
+
+							Controls.TextArea {
+								id: descriptionField
+								wrapMode: TextEdit.Wrap
+								placeholderText: "Shown on the Workshop page. Steam BBCode works here."
+							}
+						}
+						// Roughly how Steam will show the BBCode
+						Controls.ScrollView {
+							id: previewScroll
+							Layout.fillWidth: true
+							Layout.fillHeight: true
+							Layout.minimumHeight: Kirigami.Units.gridUnit * 6
+							visible: descriptionTabs.currentIndex === 1
+							contentWidth: availableWidth
+							background: Rectangle {
+								color: applicationWindow().rainbow.card
+								radius: Kirigami.Units.smallSpacing
+								border.color: applicationWindow().rainbow.border
+							}
+
+							Controls.Label {
+								width: previewScroll.availableWidth
+								padding: Kirigami.Units.largeSpacing
+								textFormat: Text.RichText
+								wrapMode: Text.Wrap
+								text: descriptionField.text.trim() === "" ? "<i>Nothing to preview yet.</i>" : dialog.bbcodeToHtml(descriptionField.text)
+								onLinkActivated: link => Qt.openUrlExternally(link)
+							}
+						}
+
+						ColumnLayout {
+							Layout.fillWidth: true
+							visible: !dialog.creating
+							spacing: Kirigami.Units.smallSpacing
+
+							SectionLabel {
+								text: "Change notes"
+							}
+							Controls.TextArea {
+								id: changeNote
+								Layout.fillWidth: true
+								Layout.preferredHeight: Kirigami.Units.gridUnit * 3.5
+								wrapMode: TextEdit.Wrap
+								placeholderText: "What changed in this update (optional)"
+							}
+						}
+					}
+
+					// Where the addon's files come from
+					ColumnLayout {
+						spacing: Kirigami.Units.largeSpacing
+
+						ColumnLayout {
+							Layout.fillWidth: true
+							spacing: Kirigami.Units.smallSpacing
+							SectionLabel {
+								text: "Upload"
+							}
+							Controls.ComboBox {
+								id: contentBox
+								Layout.fillWidth: true
+								textRole: "text"
+								valueRole: "value"
+								model: (dialog.creating ? [] : [{ text: "Keep the files that are on the Workshop", value: "keep" }]).concat([
+									{ text: "Pack and upload an addon folder", value: "folder" },
+									{ text: "Upload a GMA file", value: "gma" }
+								])
+								onActivated: {
+									dialog.contentPath = ""
+									dialog.problem = ""
+								}
+							}
+						}
+
+						// The chosen folder or GMA
+						Rectangle {
+							Layout.fillWidth: true
+							visible: dialog.contentKind !== "keep"
+							implicitHeight: sourceRow.implicitHeight + Kirigami.Units.largeSpacing * 2
+							radius: Kirigami.Units.smallSpacing
+							color: applicationWindow().rainbow.card
+							border.color: applicationWindow().rainbow.border
+
+							RowLayout {
+								id: sourceRow
+								anchors.fill: parent
+								anchors.margins: Kirigami.Units.largeSpacing
+								spacing: Kirigami.Units.largeSpacing
+
+								Kirigami.Icon {
+									source: dialog.contentKind === "folder" ? "folder" : "application-x-archive"
+									implicitWidth: Kirigami.Units.iconSizes.medium
+									implicitHeight: implicitWidth
+								}
+								ColumnLayout {
+									Layout.fillWidth: true
+									spacing: 0
+									SectionLabel {
+										text: dialog.contentKind === "folder" ? "Addon folder" : "GMA file"
+									}
+									Controls.Label {
+										Layout.fillWidth: true
+										text: dialog.contentPath || "None chosen"
+										elide: Text.ElideMiddle
+										opacity: dialog.contentPath === "" ? 0.7 : 1
+									}
+								}
+								Controls.Button {
+									text: "Choose…"
+									icon.name: dialog.contentKind === "folder" ? "folder-open" : "document-open"
+									onClicked: (dialog.contentKind === "folder" ? folderDialog : gmaDialog).open()
+								}
+							}
+						}
+
+						Controls.Label {
+							Layout.fillWidth: true
+							wrapMode: Text.Wrap
+							color: applicationWindow().rainbow.muted
+							text: dialog.contentKind === "keep"
+								? "Only the details you change are sent to Steam. The addon's files stay as they are."
+								: dialog.contentKind === "folder"
+									? "The folder is packed into a GMA first. Files Garry's Mod doesn't allow, and anything matching the \"ignore\" list in its addon.json, are left out. Choosing a folder also fills in the type and tags from its addon.json."
+									: "The GMA is uploaded as it is. Its type and tags are filled in from the file."
+						}
+
+						Item {
+							Layout.fillHeight: true
+						}
 					}
 				}
-			}
-			Controls.TextArea {
-				id: changeNote
-				Kirigami.FormData.label: "Change notes:"
-				Layout.fillWidth: true
-				Layout.minimumHeight: Kirigami.Units.gridUnit * 3
-				visible: !dialog.creating
-				wrapMode: TextEdit.Wrap
-				placeholderText: "What changed in this update (optional)"
 			}
 		}
 
@@ -431,7 +695,7 @@ Kirigami.Dialog {
 			text: dialog.creating
 				? "Creates a new item on the Workshop. It stays private until you choose another visibility."
 				: dialog.contentKind === "keep"
-					? "Only the details you change are sent to Steam. The addon's files stay as they are."
+					? "Saves the details you changed. The addon's files stay as they are."
 					: "Replaces the addon's files on the Workshop. Players get the new version the next time Steam updates it."
 		}
 	}
