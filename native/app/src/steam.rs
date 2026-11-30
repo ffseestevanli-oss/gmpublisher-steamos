@@ -3,7 +3,7 @@ use std::{
 	os::fd::RawFd,
 	path::PathBuf,
 	sync::{
-		atomic::{AtomicBool, Ordering},
+		atomic::{AtomicBool, AtomicI32, Ordering},
 		Mutex, OnceLock,
 	},
 	thread,
@@ -11,6 +11,8 @@ use std::{
 };
 
 use steamworks::{AppId, Client};
+
+use crate::log::log;
 
 pub const GMOD_APP_ID: AppId = AppId(4000);
 
@@ -225,5 +227,74 @@ pub fn shared_dir() -> PathBuf {
 		Sandbox::Flatpak => home.join(".var/app/com.valvesoftware.Steam/cache/gmpublisher"),
 		Sandbox::Snap => home.join("snap/steam/common/.cache/gmpublisher"),
 		Sandbox::None => dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("gmpublisher"),
+	}
+}
+
+/// The process ID this app goes by, when that isn't its own. See `use_host_pid`.
+static REPORTED_PID: AtomicI32 = AtomicI32::new(0);
+
+/// Stands in for the C library's `getpid` for everything in this process, Steam's client library
+/// included, which is the point: Steam asks the app for its process ID and then watches that
+/// process to know when the app has closed.
+#[no_mangle]
+pub extern "C" fn getpid() -> libc::pid_t {
+	match REPORTED_PID.load(Ordering::Relaxed) {
+		0 => unsafe { libc::syscall(libc::SYS_getpid) as libc::pid_t },
+		pid => pid,
+	}
+}
+
+/// Inside a Flatpak sandbox, makes the app go by a process ID that means something to a Steam
+/// running outside it. Call it first thing, before anything has asked for the process ID.
+///
+/// A sandbox numbers its processes from 1 again, so the app's own ID is a small number that, to
+/// Steam, is some unrelated system process that never ends: Steam then shows Garry's Mod as
+/// running until Steam itself is restarted, whatever the app says as it closes. The sandbox as a
+/// whole does have a real process outside, which ends when the app does, so the app goes by that.
+pub fn use_host_pid() {
+	if !std::path::Path::new("/.flatpak-info").exists() {
+		return;
+	}
+	let cgroup = fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
+	match flatpak_host_pid(&cgroup) {
+		Some(pid) => {
+			REPORTED_PID.store(pid, Ordering::Relaxed);
+			log(&format!("Running in a Flatpak sandbox; Steam will be told this app is process {pid}"));
+		}
+		None => log(&format!(
+			"Running in a Flatpak sandbox, but its process outside the sandbox wasn't found in {:?}. Steam may go on showing Garry's Mod as running after the app closes.",
+			cgroup.trim()
+		)),
+	}
+}
+
+/// The process outside the sandbox that Flatpak started it with, from the sandbox's control
+/// group: Flatpak puts every app it starts in one named `app-flatpak-<app ID>-<process ID>.scope`.
+fn flatpak_host_pid(cgroup: &str) -> Option<libc::pid_t> {
+	cgroup
+		.split(['/', '\n'])
+		.filter_map(|part| part.strip_prefix("app-flatpak-")?.strip_suffix(".scope"))
+		.filter_map(|scope| scope.rsplit_once('-')?.1.parse().ok())
+		.find(|pid| *pid > 1)
+}
+
+#[cfg(test)]
+mod tests {
+	use super::flatpak_host_pid;
+
+	#[test]
+	fn finds_the_flatpak_process_outside_the_sandbox() {
+		let cgroup = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-flatpak-io.github.ffseestevanli_oss.gmpublisher-48213.scope\n";
+		assert_eq!(flatpak_host_pid(cgroup), Some(48213));
+		// cgroup v1 lists one line per controller
+		let v1 = "12:pids:/user.slice\n1:name=systemd:/user.slice/user-1000.slice/user@1000.service/app-flatpak-org.example.App-771.scope\n";
+		assert_eq!(flatpak_host_pid(v1), Some(771));
+	}
+
+	#[test]
+	fn other_control_groups_have_no_flatpak_process() {
+		assert_eq!(flatpak_host_pid("0::/user.slice/user-1000.slice/session-2.scope\n"), None);
+		assert_eq!(flatpak_host_pid("0::/app.slice/app-org.kde.konsole-3f2a.scope\n"), None);
+		assert_eq!(flatpak_host_pid("0::/\n"), None);
 	}
 }

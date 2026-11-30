@@ -3,6 +3,8 @@ use cxx_qt_build::{CxxQtBuilder, QmlModule};
 fn main() {
 	// Ship libsteam_api.so next to the executable
 	println!("cargo::rustc-link-arg-bins=-Wl,-rpath,$ORIGIN");
+	// Steam's client library must find the app's own getpid (see steam::use_host_pid), not the C library's
+	println!("cargo::rustc-link-arg-bins=-Wl,--export-dynamic-symbol=getpid");
 
 	CxxQtBuilder::new()
 		.qt_module("Widgets")
