@@ -48,3 +48,23 @@ pub fn set_workshop_id(folder: &str, id: Option<u64>) {
 		let _ = fs::write(file, json);
 	}
 }
+
+/// New Workshop items that were cancelled before publishing, in `drafts.json`, newest first.
+/// Each draft is the editor's fields as QML saved them, with an `id` to find it again.
+fn drafts_file() -> Option<PathBuf> {
+	Some(dirs::config_dir()?.join("gmpublisher/drafts.json"))
+}
+
+pub fn drafts() -> Vec<serde_json::Value> {
+	drafts_file().and_then(|f| fs::read_to_string(f).ok()).and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+}
+
+pub fn set_drafts(drafts: &[serde_json::Value]) {
+	let Some(file) = drafts_file() else { return };
+	if let Some(dir) = file.parent() {
+		let _ = fs::create_dir_all(dir);
+	}
+	if let Ok(json) = serde_json::to_string_pretty(drafts) {
+		let _ = fs::write(file, json);
+	}
+}

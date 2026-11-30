@@ -15,6 +15,8 @@ Kirigami.Dialog {
 
 	title: updating ? "Update Workshop item" : "Publish to the Workshop"
 	padding: Kirigami.Units.largeSpacing
+	// Only its buttons, the close button and Escape close it, not a click outside
+	closePolicy: Controls.Popup.CloseOnEscape
 	preferredWidth: Kirigami.Units.gridUnit * 30
 
 	onOpened: {
