@@ -196,13 +196,18 @@ jobs:
               QT_FORCE_STDERR_LOGGING=1 "$@" > app.log 2>&1 &
               APP=$!
               sleep 15; import -window root shot.png
-              kill $APP || true' sh "$@"
+              kill $APP || true
+              wait $APP; echo $? > exit.code' sh "$@"
             grep -v -E "S_API|steamclient|dlopen|with error" app.log | head -40
             COLOURS=$(magick shot.png -format '%k' info: 2>/dev/null || convert shot.png -format '%k' info:)
             echo "$NAME screenshot has $COLOURS colours"
             (magick shot.png -resize 800x500 results/${{ matrix.distro }}-$NAME.png 2>/dev/null || convert shot.png -resize 800x500 results/${{ matrix.distro }}-$NAME.png)
             cp app.log results/${{ matrix.distro }}-$NAME.log
             test "$COLOURS" -gt 50 || { echo "The $NAME window did not render"; exit 1; }
+            # Asked to stop, the app must close itself properly (that is when it lets go of Steam) rather than be
+            # cut off. The AppImage is skipped: unpacking itself to run, it puts another process in between.
+            echo "$NAME exited with $(cat exit.code)"
+            test "$NAME" = installed || test "$(cat exit.code)" = 0 || { echo "The app did not close cleanly when asked to stop"; exit 1; }
           }
           # The containers have no FUSE, so the AppImage unpacks itself to run
           export APPIMAGE_EXTRACT_AND_RUN=1

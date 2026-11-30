@@ -27,7 +27,11 @@ fn main() {
 				let target = if path.is_dir() { &OPEN_FOLDER_AT_START } else { &OPEN_AT_START };
 				let _ = target.set(path.to_string_lossy().into_owned());
 			}
-			std::process::exit(app::ffi::run_app());
+			let code = app::ffi::run_app();
+			// The window is gone and Qt is torn down. Let go of Steam, then leave without running
+			// exit handlers: worker threads may still be mid-task and must not get in the way.
+			steam::shutdown();
+			unsafe { libc::_exit(code) }
 		}
 	}
 }
