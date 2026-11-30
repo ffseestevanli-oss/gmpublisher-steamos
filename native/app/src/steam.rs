@@ -3,7 +3,7 @@ use std::{
 	os::fd::RawFd,
 	path::PathBuf,
 	sync::{
-		atomic::{AtomicBool, AtomicI32, Ordering},
+		atomic::{AtomicBool, Ordering},
 		Mutex, OnceLock,
 	},
 	thread,
@@ -230,35 +230,35 @@ pub fn shared_dir() -> PathBuf {
 	}
 }
 
-/// The process ID this app goes by, when that isn't its own. See `use_host_pid`.
-static REPORTED_PID: AtomicI32 = AtomicI32::new(0);
-
-/// Stands in for the C library's `getpid` for everything in this process, Steam's client library
-/// included, which is the point: Steam asks the app for its process ID and then watches that
-/// process to know when the app has closed.
-#[no_mangle]
-pub extern "C" fn getpid() -> libc::pid_t {
-	match REPORTED_PID.load(Ordering::Relaxed) {
-		0 => unsafe { libc::syscall(libc::SYS_getpid) as libc::pid_t },
-		pid => pid,
-	}
+extern "C" {
+	/// In cpp/app.cpp, next to the `getpid` it provides: the process ID Steam's client library is
+	/// given when it asks for this app's, or 0 for the real one.
+	fn gmpublisher_set_steam_pid(pid: libc::pid_t);
 }
 
-/// Inside a Flatpak sandbox, makes the app go by a process ID that means something to a Steam
-/// running outside it. Call it first thing, before anything has asked for the process ID.
+/// Inside a Flatpak sandbox, gives Steam a process ID for this app that means something to a
+/// Steam running outside it. Call it before connecting to Steam.
 ///
 /// A sandbox numbers its processes from 1 again, so the app's own ID is a small number that, to
 /// Steam, is some unrelated system process that never ends: Steam then shows Garry's Mod as
 /// running until Steam itself is restarted, whatever the app says as it closes. The sandbox as a
-/// whole does have a real process outside, which ends when the app does, so the app goes by that.
+/// whole does have a real process outside, which ends when the app does, so Steam is given that.
+/// Only Steam's library is: the rest of the app needs its real process ID to work.
+///
+/// `GMPUBLISHER_STEAM_PID` overrides the process ID Steam is given, to diagnose problems.
 pub fn use_host_pid() {
+	if let Some(pid) = std::env::var("GMPUBLISHER_STEAM_PID").ok().and_then(|pid| pid.parse().ok()) {
+		unsafe { gmpublisher_set_steam_pid(pid) };
+		log(&format!("Steam will be told this app is process {pid} (from GMPUBLISHER_STEAM_PID)"));
+		return;
+	}
 	if !std::path::Path::new("/.flatpak-info").exists() {
 		return;
 	}
 	let cgroup = fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
 	match flatpak_host_pid(&cgroup) {
 		Some(pid) => {
-			REPORTED_PID.store(pid, Ordering::Relaxed);
+			unsafe { gmpublisher_set_steam_pid(pid) };
 			log(&format!("Running in a Flatpak sandbox; Steam will be told this app is process {pid}"));
 		}
 		None => log(&format!(

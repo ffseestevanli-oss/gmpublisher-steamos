@@ -11,9 +11,43 @@
 #include <QStandardPaths>
 #include <QUrl>
 
+#include <atomic>
 #include <csignal>
+#include <cstring>
+#include <dlfcn.h>
 #include <fcntl.h>
+#include <sys/syscall.h>
 #include <unistd.h>
+
+// The process ID that Steam's client library gets when it asks for this app's, see steam::use_host_pid.
+static std::atomic<pid_t> steamPid{0};
+
+extern "C" {
+
+void gmpublisher_set_steam_pid(pid_t pid)
+{
+	steamPid.store(pid, std::memory_order_relaxed);
+}
+
+// Takes the C library's place for every library in the process, because the executable's own functions are found
+// first. Everyone gets the real process ID except Steam's libraries, which are recognised by who is calling.
+pid_t getpid() noexcept
+{
+	const pid_t forSteam = steamPid.load(std::memory_order_relaxed);
+	if (forSteam != 0) {
+		Dl_info caller;
+		if (dladdr(__builtin_return_address(0), &caller) != 0 && caller.dli_fname != nullptr) {
+			const char *slash = std::strrchr(caller.dli_fname, '/');
+			const char *name = slash != nullptr ? slash + 1 : caller.dli_fname;
+			if (std::strncmp(name, "steamclient", 11) == 0 || std::strncmp(name, "libsteam_api", 12) == 0) {
+				return forSteam;
+			}
+		}
+	}
+	return static_cast<pid_t>(syscall(SYS_getpid));
+}
+
+}
 
 // Being asked to stop (Ctrl+C, kill, logging out, the terminal closing) closes the app the same way as its
 // window's close button, so it still tells Steam it's done. Otherwise Steam goes on showing Garry's Mod as running.
