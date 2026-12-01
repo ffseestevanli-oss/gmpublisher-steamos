@@ -99,7 +99,7 @@ flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/fl
 ```
 
 > [!NOTE]
-> Talking to Steam from inside the Flatpak sandbox is the least tested part of this release. If the Flatpak keeps saying it's waiting for Steam, use the AppImage for Workshop work and please [open an issue](../../issues).
+> The Flatpak talks to Steam from inside its sandbox. If it keeps saying it's waiting for Steam, use the AppImage for Workshop work and please [open an issue](../../issues).
 
 ### Tarball
 

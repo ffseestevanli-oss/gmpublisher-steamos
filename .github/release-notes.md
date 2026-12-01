@@ -6,6 +6,13 @@ A Linux-first rewrite of gmpublisher for SteamOS, Bazzite and other KDE Plasma d
 
 **gmpublisher was created by [William Venner](https://github.com/WilliamVenner), and all credit for it goes to him.** This edition is based on [the original gmpublisher](https://github.com/WilliamVenner/gmpublisher) and is released under the same GPL-3.0 license.
 
+## New in 1.1.0
+
+- **Steam no longer thinks Garry's Mod is still running after you close gmpublisher.** With the Flatpak, Steam used to stay stuck until it was killed and restarted. The app also now tells Steam it is done whenever it closes, including on Ctrl+C, `kill` and logging out.
+- **Drafts.** Cancelling a new Workshop item keeps it as a draft, which you can reopen or delete from the front page.
+- **Reworked Workshop item editor**, with a settings rail and tabs.
+- Clicking outside a dialog no longer closes it.
+
 ## What it does
 
 - Browse your installed Garry's Mod addons and Workshop downloads
@@ -42,7 +49,7 @@ flatpak run io.github.ffseestevanli_oss.gmpublisher
 
 If Flatpak asks where to get the KDE runtime, add Flathub first: `flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo`.
 
-The Flatpak's connection to Steam runs through its sandbox and is the least tested part of this release. If it keeps saying it's waiting for Steam, use the AppImage for Workshop work and please open an issue.
+The Flatpak talks to Steam from inside its sandbox. If it keeps saying it's waiting for Steam, use the AppImage for Workshop work and please open an issue.
 
 ### Tarball
 
