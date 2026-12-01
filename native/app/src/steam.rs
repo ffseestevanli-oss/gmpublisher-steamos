@@ -12,6 +12,8 @@ use std::{
 
 use steamworks::{AppId, Client};
 
+use crate::log::log;
+
 pub const GMOD_APP_ID: AppId = AppId(4000);
 
 static CLIENT: OnceLock<Client> = OnceLock::new();
@@ -45,6 +47,14 @@ pub fn connect(
 	on_avatar: impl FnOnce(PathBuf) + Send + 'static,
 ) {
 	let handle = thread::spawn(move || {
+		// Flatpak writes down the sandbox's process a moment after starting it
+		for attempt in 0..30 {
+			if use_host_pid(attempt == 29) || closing() {
+				break;
+			}
+			thread::sleep(Duration::from_millis(100));
+		}
+
 		let (client, single) = loop {
 			if closing() {
 				return;
@@ -225,5 +235,110 @@ pub fn shared_dir() -> PathBuf {
 		Sandbox::Flatpak => home.join(".var/app/com.valvesoftware.Steam/cache/gmpublisher"),
 		Sandbox::Snap => home.join("snap/steam/common/.cache/gmpublisher"),
 		Sandbox::None => dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("gmpublisher"),
+	}
+}
+
+extern "C" {
+	/// In cpp/app.cpp, next to the `getpid` it provides: the process ID Steam's client library is
+	/// given when it asks for this app's, or 0 for the real one.
+	fn gmpublisher_set_steam_pid(pid: libc::pid_t);
+	/// Marks the calling thread as the one that talks to Steam, which gets that process ID too.
+	fn gmpublisher_steam_thread();
+}
+
+/// Inside a Flatpak sandbox, gives Steam a process ID for this app that means something to a
+/// Steam running outside it. Called on the Steam thread before connecting; returns whether it's
+/// settled, so the caller can wait a moment for Flatpak to finish writing its records.
+///
+/// A sandbox numbers its processes from 1 again, so the app's own ID is a small number that, to
+/// Steam, is some unrelated system process that never ends: Steam then shows Garry's Mod as
+/// running until Steam itself is restarted, whatever the app says as it closes. Flatpak records
+/// the sandbox's first process as numbered outside, which ends when the app does, so Steam is
+/// given that. Only Steam's library is: the rest of the app needs its real process ID to work.
+///
+/// `GMPUBLISHER_STEAM_PID` overrides the process ID Steam is given, to diagnose problems.
+fn use_host_pid(last_try: bool) -> bool {
+	unsafe { gmpublisher_steam_thread() };
+	if let Some(pid) = std::env::var("GMPUBLISHER_STEAM_PID").ok().and_then(|pid| pid.parse().ok()) {
+		unsafe { gmpublisher_set_steam_pid(pid) };
+		log(&format!("Steam will be told this app is process {pid} (from GMPUBLISHER_STEAM_PID)"));
+		return true;
+	}
+	let Ok(info) = fs::read_to_string("/.flatpak-info") else { return true };
+	let dirs = flatpak_instance_dirs(&info);
+	if let Some((pid, from)) = dirs.iter().find_map(|dir| flatpak_host_pid(dir)) {
+		unsafe { gmpublisher_set_steam_pid(pid) };
+		log(&format!("Running in a Flatpak sandbox; Steam will be told this app is process {pid} (from {})", from.display()));
+		return true;
+	}
+	if last_try {
+		log(&format!(
+			"Running in a Flatpak sandbox, but Flatpak's record of its process outside the sandbox wasn't found (looked in {dirs:?}). Steam may go on showing Garry's Mod as running after the app closes."
+		));
+	}
+	false
+}
+
+/// Where Flatpak keeps its records about this sandbox, as seen from inside it.
+fn flatpak_instance_dirs(flatpak_info: &str) -> Vec<PathBuf> {
+	let roots = [Some(PathBuf::from("/run/flatpak/.flatpak")), dirs::runtime_dir().map(|dir| dir.join(".flatpak"))];
+	let roots = roots.into_iter().flatten();
+	match flatpak_info.lines().find_map(|line| line.trim().strip_prefix("instance-id=")) {
+		Some(id) => roots.map(|root| root.join(id.trim())).collect(),
+		// No ID: a sandbox only sees its own records anyway
+		None => roots.filter_map(|root| fs::read_dir(root).ok()).flatten().flatten().map(|entry| entry.path()).collect(),
+	}
+}
+
+/// The sandbox's first process as numbered outside the sandbox (what `flatpak ps` shows as
+/// CHILD-PID), or failing that the process that started the sandbox (PID), and the file it's from.
+fn flatpak_host_pid(instance_dir: &std::path::Path) -> Option<(libc::pid_t, PathBuf)> {
+	let bwrapinfo = instance_dir.join("bwrapinfo.json");
+	let child = fs::read_to_string(&bwrapinfo).ok().and_then(|json| bwrap_child_pid(&json));
+	if let Some(pid) = child {
+		return Some((pid, bwrapinfo));
+	}
+	let pid_file = instance_dir.join("pid");
+	let pid = fs::read_to_string(&pid_file).ok()?.trim().parse().ok().filter(|pid| *pid > 1)?;
+	Some((pid, pid_file))
+}
+
+fn bwrap_child_pid(bwrapinfo: &str) -> Option<libc::pid_t> {
+	let info: serde_json::Value = serde_json::from_str(bwrapinfo).ok()?;
+	info.get("child-pid")?.as_i64().and_then(|pid| libc::pid_t::try_from(pid).ok()).filter(|pid| *pid > 1)
+}
+
+#[cfg(test)]
+mod tests {
+	use std::path::PathBuf;
+
+	use super::{bwrap_child_pid, flatpak_host_pid, flatpak_instance_dirs};
+
+	#[test]
+	fn reads_the_sandbox_process_from_flatpaks_records() {
+		let json = r#"{
+    "child-pid": 48213,
+    "cgroup-namespace": 4026531835,
+    "pid-namespace": 4026533204
+}"#;
+		assert_eq!(bwrap_child_pid(json), Some(48213));
+		assert_eq!(bwrap_child_pid("{}"), None);
+		assert_eq!(bwrap_child_pid(""), None);
+		assert_eq!(bwrap_child_pid(r#"{"child-pid": 1}"#), None);
+
+		let dir = std::env::temp_dir().join(format!("gmpublisher-instance-test-{}", std::process::id()));
+		std::fs::create_dir_all(&dir).unwrap();
+		assert_eq!(flatpak_host_pid(&dir), None);
+		std::fs::write(dir.join("pid"), "771\n").unwrap();
+		assert_eq!(flatpak_host_pid(&dir), Some((771, dir.join("pid"))));
+		std::fs::write(dir.join("bwrapinfo.json"), json).unwrap();
+		assert_eq!(flatpak_host_pid(&dir), Some((48213, dir.join("bwrapinfo.json"))));
+		std::fs::remove_dir_all(&dir).unwrap();
+	}
+
+	#[test]
+	fn finds_the_records_by_instance_id() {
+		let info = "[Application]\nname=io.github.ffseestevanli_oss.gmpublisher\n\n[Instance]\ninstance-id=1234567890\ninstance-path=/home/deck/.var/app/x\n";
+		assert!(flatpak_instance_dirs(info).contains(&PathBuf::from("/run/flatpak/.flatpak/1234567890")));
 	}
 }
