@@ -371,7 +371,7 @@ dependencies = [
 
 [[package]]
 name = "gmpublisher"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "cxx",
  "cxx-qt",
@@ -388,7 +388,7 @@ dependencies = [
 
 [[package]]
 name = "gmpublisher-core"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "crc32fast",
  "lzma-rs",
