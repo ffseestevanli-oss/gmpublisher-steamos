@@ -89,6 +89,15 @@ ColumnLayout {
 				text: status.task.status + "…" + (status.task.progress >= 0 ? "  " + Math.round(status.task.progress * 100) + "%" : "")
 				elide: Text.ElideRight
 			}
+			// Which add-on this is, so it's clear what is being uploaded or downloaded
+			Controls.Label {
+				Layout.fillWidth: true
+				visible: status.task.title !== ""
+				text: status.task.title
+				color: "#a9a4c4"
+				font.weight: Font.Bold
+				elide: Text.ElideRight
+			}
 			RainbowProgressBar {
 				Layout.fillWidth: true
 				indeterminate: status.task.progress < 0
