@@ -14,6 +14,8 @@ pub mod qobject {
 		#[qproperty(QString, status)]
 		// 0 to 1, or negative while the length of the step isn't known
 		#[qproperty(f64, progress)]
+		// The name of the add-on the job is uploading or downloading, once it is known
+		#[qproperty(QString, title)]
 		#[qproperty(QString, error)]
 		// Set when an item was created or edited
 		#[qproperty(QString, published_id)]
@@ -74,6 +76,7 @@ pub struct WorkshopTaskRust {
 	busy: bool,
 	status: QString,
 	progress: f64,
+	title: QString,
 	error: QString,
 	published_id: QString,
 	created: bool,
@@ -169,6 +172,7 @@ impl qobject::WorkshopTask {
 			return;
 		}
 		self.as_mut().set_error(QString::default());
+		self.as_mut().set_title(QString::default());
 		self.as_mut().set_published_id(QString::default());
 		self.as_mut().set_created(false);
 		self.as_mut().set_needs_legal_agreement(false);
@@ -214,12 +218,20 @@ impl qobject::WorkshopTask {
 	}
 
 	fn submit(mut self: Pin<&mut Self>, request_json: &QString) {
-		let parsed = serde_json::from_str::<EditRequest>(&request_json.to_string())
-			.map_err(|err| format!("Bad request from the editor: {err}"))
-			.and_then(EditRequest::into_publish);
+		let parsed =
+			serde_json::from_str::<EditRequest>(&request_json.to_string()).map_err(|err| format!("Bad request from the editor: {err}"));
+		// The editor always sends the title it shows, even when it isn't being changed
+		let title = parsed
+			.as_ref()
+			.ok()
+			.and_then(|r| r.title.clone().or_else(|| r.gma_title.clone()))
+			.map(|t| t.trim().to_owned())
+			.unwrap_or_default();
+		let parsed = parsed.and_then(EditRequest::into_publish);
 		if !self.as_mut().begin() {
 			return;
 		}
+		self.as_mut().set_title(QString::from(title.as_str()));
 		let (request, folder) = match parsed {
 			Ok(parsed) => parsed,
 			Err(err) => return self.finish(Some(err)),
@@ -264,6 +276,8 @@ impl qobject::WorkshopTask {
 		std::thread::spawn(move || {
 			let result = (|| {
 				let downloaded = workshop::download(id, &mut status)?;
+				let title = downloaded.title.clone();
+				let _ = thread.queue(move |task| task.set_title(QString::from(title.as_str())));
 				status("Reading the GMA", -1.0);
 				let gma = Gma::open(&downloaded.gma).map_err(|err| format!("Couldn't open {}: {err}", downloaded.gma.display()))?;
 				let name = file_name(&downloaded.title, id);
