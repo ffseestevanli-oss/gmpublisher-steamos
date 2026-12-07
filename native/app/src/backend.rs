@@ -35,6 +35,8 @@ pub mod qobject {
 		#[qproperty(QString, my_items_error)]
 		// JSON array of unpublished new items saved from the editor (see settings::drafts)
 		#[qproperty(QString, drafts_json)]
+		// JSON array of addon folders and GMAs recently uploaded from the editor, newest first
+		#[qproperty(QString, recent_json)]
 		type Backend = super::BackendRust;
 
 		#[qinvokable]
@@ -62,6 +64,10 @@ pub mod qobject {
 		// JSON array of the folders and GMAs in addons_dir (see gmod::AddonsDirEntry), newest first
 		#[qinvokable]
 		fn addons_dir_entries(self: &Backend) -> QString;
+
+		// Remembers an addon folder or GMA that was just uploaded, for the editor's "Recently used"
+		#[qinvokable]
+		fn add_recent(self: Pin<&mut Backend>, path: &QString);
 	}
 
 	impl cxx_qt::Threading for Backend {}
@@ -93,6 +99,7 @@ pub struct BackendRust {
 	loading_my_items: bool,
 	my_items_error: QString,
 	drafts_json: QString,
+	recent_json: QString,
 	started: bool,
 }
 
@@ -117,6 +124,7 @@ impl Default for BackendRust {
 			loading_my_items: false,
 			my_items_error: QString::default(),
 			drafts_json: QString::from(json(&settings::drafts()).as_str()),
+			recent_json: QString::from(json(&settings::recent()).as_str()),
 			started: false,
 		}
 	}
@@ -243,6 +251,15 @@ impl qobject::Backend {
 			return QString::from("[]");
 		}
 		QString::from(json(&gmod::addons_dir_entries(std::path::Path::new(&dir))).as_str())
+	}
+
+	fn add_recent(self: Pin<&mut Self>, path: &QString) {
+		let path = path.to_string();
+		if path.is_empty() {
+			return;
+		}
+		let recent = settings::add_recent(&path);
+		self.set_recent_json(QString::from(json(&recent).as_str()));
 	}
 
 	fn save_drafts(self: Pin<&mut Self>, drafts: Vec<serde_json::Value>) {
