@@ -46,6 +46,11 @@ pub mod qobject {
 		#[qinvokable]
 		fn read_addon(self: &WorkshopTask, path: &QString) -> QString;
 
+		// What uploading an addon folder or GMA would send, as JSON {files, size, leftOut, notAllowed}.
+		// Empty when the path can't be read.
+		#[qinvokable]
+		fn content_summary(self: &WorkshopTask, path: &QString) -> QString;
+
 		#[qinvokable]
 		fn clear(self: Pin<&mut WorkshopTask>);
 
@@ -324,6 +329,10 @@ impl qobject::WorkshopTask {
 		QString::from(json!(addon_json::TAGS).to_string().as_str())
 	}
 
+	fn content_summary(&self, path: &QString) -> QString {
+		QString::from(content_summary(Path::new(&path.to_string())).map(|s| s.to_string()).unwrap_or_default().as_str())
+	}
+
 	fn read_addon(&self, path: &QString) -> QString {
 		let path = PathBuf::from(path.to_string());
 		let addon = if path.is_dir() { AddonJson::load(&path).ok().flatten() } else { read_gma_addon(&path) };
@@ -333,6 +342,23 @@ impl qobject::WorkshopTask {
 			),
 			None => QString::default(),
 		}
+	}
+}
+
+fn content_summary(path: &Path) -> Option<serde_json::Value> {
+	if path.is_dir() {
+		let addon = AddonJson::load(path).ok().flatten().unwrap_or_default();
+		let plan = gmpublisher_core::pack::plan(path, &addon).ok()?;
+		Some(json!({
+			"files": plan.files.len(),
+			"size": plan.total_size,
+			"leftOut": plan.ignored.len(),
+			"notAllowed": plan.not_allowed.len(),
+		}))
+	} else {
+		let gma = Gma::open(path).ok()?;
+		let size = std::fs::metadata(path).ok()?.len();
+		Some(json!({ "files": gma.entries.len(), "size": size, "leftOut": 0, "notAllowed": 0 }))
 	}
 }
 
@@ -348,6 +374,23 @@ fn read_gma_addon(path: &Path) -> Option<AddonJson> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn summarises_an_addon_folder() {
+		let folder = std::env::temp_dir().join(format!("gmpublisher-summary-test-{}", std::process::id()));
+		std::fs::create_dir_all(folder.join("lua/autorun")).unwrap();
+		std::fs::write(folder.join("lua/autorun/hello.lua"), "print(1)").unwrap();
+		std::fs::write(folder.join("addon.json"), r#"{"title": "T", "type": "tool", "tags": [], "ignore": ["*.psd"]}"#).unwrap();
+		std::fs::write(folder.join("art.psd"), "x").unwrap();
+		std::fs::write(folder.join("notes.exe"), "x").unwrap();
+		let summary = content_summary(&folder).unwrap();
+		std::fs::remove_dir_all(&folder).ok();
+		assert_eq!(summary["files"], 1);
+		assert_eq!(summary["size"], 8);
+		// addon.json itself is on the default ignore list, as is the .psd by addon.json's own list
+		assert_eq!(summary["leftOut"], 2);
+		assert_eq!(summary["notAllowed"], 1);
+	}
 
 	#[test]
 	fn updating_from_a_folder_without_addon_json_keeps_the_title() {

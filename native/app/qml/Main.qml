@@ -192,7 +192,12 @@ Kirigami.ApplicationWindow {
 			Kirigami.Action {
 				text: "Open GMA…"
 				icon.name: "document-open"
-				onTriggered: openDialog.open()
+				onTriggered: {
+					// Start where loose GMAs live
+					if (backend.addonsDir !== "")
+						openDialog.currentFolder = root.pathToUrl(backend.addonsDir)
+					openDialog.open()
+				}
 			},
 			Kirigami.Action {
 				text: "My addons"

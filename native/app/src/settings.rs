@@ -49,6 +49,33 @@ pub fn set_workshop_id(folder: &str, id: Option<u64>) {
 	}
 }
 
+/// Addon folders and GMAs most recently uploaded from the editor, in `recent.json`, newest first.
+fn recent_file() -> Option<PathBuf> {
+	Some(dirs::config_dir()?.join("gmpublisher/recent.json"))
+}
+
+const RECENT_LIMIT: usize = 12;
+
+pub fn recent() -> Vec<String> {
+	recent_file().and_then(|f| fs::read_to_string(f).ok()).and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+}
+
+/// Puts `path` first in the recent list, and returns the new list.
+pub fn add_recent(path: &str) -> Vec<String> {
+	let mut recent: Vec<String> = recent().into_iter().filter(|p| p != path).collect();
+	recent.insert(0, path.to_owned());
+	recent.truncate(RECENT_LIMIT);
+	if let Some(file) = recent_file() {
+		if let Some(dir) = file.parent() {
+			let _ = fs::create_dir_all(dir);
+		}
+		if let Ok(json) = serde_json::to_string_pretty(&recent) {
+			let _ = fs::write(file, json);
+		}
+	}
+	recent
+}
+
 /// New Workshop items that were cancelled before publishing, in `drafts.json`, newest first.
 /// Each draft is the editor's fields as QML saved them, with an `id` to find it again.
 fn drafts_file() -> Option<PathBuf> {

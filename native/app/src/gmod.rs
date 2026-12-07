@@ -51,6 +51,58 @@ pub fn content_dir(gmod_dir: &Path) -> Option<PathBuf> {
 	["garrysmod", "GarrysMod"].into_iter().map(|name| gmod_dir.join(name)).find(|dir| dir.join("addons").is_dir())
 }
 
+/// `garrysmod/addons` inside the install, where addon folders and loose GMAs live.
+pub fn addons_dir(gmod_dir: &Path) -> Option<PathBuf> {
+	content_dir(gmod_dir).map(|dir| dir.join("addons"))
+}
+
+/// A folder or GMA sitting in `garrysmod/addons`, for the editor's quick picker.
+#[derive(serde::Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AddonsDirEntry {
+	pub name: String,
+	pub path: String,
+	/// "folder" or "gma"
+	pub kind: &'static str,
+	/// The title from the folder's addon.json, when it has one.
+	pub title: String,
+	pub has_addon_json: bool,
+	/// Seconds since the Unix epoch, so the most recently worked on come first.
+	pub modified: u64,
+}
+
+/// What's in an addons folder, most recently changed first.
+pub fn addons_dir_entries(addons_dir: &Path) -> Vec<AddonsDirEntry> {
+	let Ok(read) = fs::read_dir(addons_dir) else { return Vec::new() };
+	let mut entries: Vec<AddonsDirEntry> = read
+		.filter_map(Result::ok)
+		.filter_map(|entry| {
+			let path = entry.path();
+			let name = entry.file_name().to_string_lossy().into_owned();
+			if name.starts_with('.') {
+				return None;
+			}
+			let modified = entry
+				.metadata()
+				.and_then(|m| m.modified())
+				.ok()
+				.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+				.map_or(0, |d| d.as_secs());
+			let (kind, title, has_addon_json) = if path.is_dir() {
+				let addon = gmpublisher_core::AddonJson::load(&path).ok().flatten();
+				("folder", addon.as_ref().map(|a| a.title.trim().to_owned()).unwrap_or_default(), addon.is_some())
+			} else if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("gma")) {
+				("gma", String::new(), false)
+			} else {
+				return None;
+			};
+			Some(AddonsDirEntry { name, path: path.display().to_string(), kind, title, has_addon_json, modified })
+		})
+		.collect();
+	entries.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+	entries
+}
+
 pub fn is_gmod_dir(path: &Path) -> bool {
 	content_dir(path).is_some()
 }
@@ -87,8 +139,26 @@ mod tests {
 		)
 		.unwrap();
 
+		// HOME is process-wide, so both tests that need it run in this one
 		std::env::set_var("HOME", &home);
 		assert_eq!(locate(), Some(fs::canonicalize(&sd).unwrap().join("steamapps/common/GarrysMod")));
 		fs::remove_dir_all(&home).ok();
+	}
+
+	#[test]
+	fn lists_addon_folders_and_gmas() {
+		let dir = std::env::temp_dir().join(format!("gmpublisher-addons-test-{}", std::process::id()));
+		fs::create_dir_all(dir.join("my_addon")).unwrap();
+		fs::write(dir.join("my_addon/addon.json"), r#"{"title": "My Addon", "type": "tool", "tags": ["fun"]}"#).unwrap();
+		fs::create_dir_all(dir.join("loose_folder")).unwrap();
+		fs::create_dir_all(dir.join(".hidden")).unwrap();
+		fs::write(dir.join("packed.gma"), b"GMAD").unwrap();
+		fs::write(dir.join("notes.txt"), b"").unwrap();
+
+		let mut entries = addons_dir_entries(&dir);
+		entries.sort_by(|a, b| a.name.cmp(&b.name));
+		let summary: Vec<_> = entries.iter().map(|e| (e.name.as_str(), e.kind, e.title.as_str(), e.has_addon_json)).collect();
+		assert_eq!(summary, [("loose_folder", "folder", "", false), ("my_addon", "folder", "My Addon", true), ("packed.gma", "gma", "", false)]);
+		fs::remove_dir_all(&dir).ok();
 	}
 }

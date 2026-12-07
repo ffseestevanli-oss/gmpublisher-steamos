@@ -10,6 +10,13 @@ Kirigami.ScrollablePage {
 
 	readonly property var backend: applicationWindow().backend
 
+	// Starts the folder picker in garrysmod/addons, where addon folders usually live
+	function chooseFolder() {
+		if (backend.addonsDir !== "")
+			addDialog.currentFolder = applicationWindow().pathToUrl(backend.addonsDir)
+		addDialog.open()
+	}
+
 	function openProject(folder) {
 		applicationWindow().openProject(folder)
 	}
@@ -28,7 +35,7 @@ Kirigami.ScrollablePage {
 		Kirigami.Action {
 			text: "Add addon folder…"
 			icon.name: "list-add"
-			onTriggered: addDialog.open()
+			onTriggered: page.chooseFolder()
 		}
 	]
 
@@ -89,7 +96,7 @@ Kirigami.ScrollablePage {
 			helpfulAction: Kirigami.Action {
 				text: "Add addon folder…"
 				icon.name: "list-add"
-				onTriggered: addDialog.open()
+				onTriggered: page.chooseFolder()
 			}
 		}
 	}

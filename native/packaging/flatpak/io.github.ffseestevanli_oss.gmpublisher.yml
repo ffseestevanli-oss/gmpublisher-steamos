@@ -20,6 +20,8 @@ finish-args:
   # Addon folders can live anywhere, and the Steam library is under home
   - --filesystem=home
   - --filesystem=~/.var/app/com.valvesoftware.Steam
+  # Steam libraries on a Steam Deck SD card or an external drive, so their garrysmod/addons is found
+  - --filesystem=/run/media
 build-options:
   append-path: /usr/lib/sdk/rust-stable/bin
 modules:

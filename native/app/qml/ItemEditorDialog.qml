@@ -26,21 +26,32 @@ Kirigami.Dialog {
 	property string contentPath: ""
 	property string problem: ""
 
-	// A new item that's closed without publishing is kept as a draft on My Workshop (see Backend.saveDraft)
+	// Closing without publishing keeps the form as a draft (see Backend.saveDraft): a new item shows up
+	// on My Workshop as a draft card, and changes to an existing item come back the next time it's edited
 	property string draftId: ""
 	property bool submitted: false
 	// The draft being published, deleted once Steam has the item
 	property string publishingDraftId: ""
+	// When the open draft of an existing item was saved, to say its changes were picked up. 0 for none.
+	property int restoredDraftSaved: 0
+
+	// "keep" (existing items only), "folder" or "gma"
+	property string contentKind: "folder"
+	// What's in garrysmod/addons, for the Files tab's picker (see Backend.addonsDirEntries)
+	property var addonsEntries: []
+	property string addonsFilter: ""
+	// Where the Files tab's grid looks: "addons" (garrysmod/addons), "saved" (the Addon folders page) or "recent"
+	property string source: "addons"
 
 	title: creating ? "New Workshop item" : "Edit “" + item.title + "”"
 	padding: Kirigami.Units.largeSpacing
 	// Settings on the left, a tabbed editor on the right
-	preferredWidth: Kirigami.Units.gridUnit * 50
+	preferredWidth: Kirigami.Units.gridUnit * 56
 	// Only Cancel, the close button and Escape close it, so a stray click outside doesn't lose the form
 	closePolicy: Controls.Popup.CloseOnEscape
 
 	onClosed: {
-		if (creating && !submitted)
+		if (!submitted)
 			saveDraft()
 	}
 
@@ -49,7 +60,8 @@ Kirigami.Dialog {
 		function onBusyChanged() {
 			if (dialog.task.busy || dialog.publishingDraftId === "")
 				return
-			if (dialog.task.created && dialog.task.publishedId !== "")
+			// publishedId is set once Steam has the new item or the edit
+			if (dialog.task.publishedId !== "")
 				applicationWindow().backend.deleteDraft(dialog.publishingDraftId)
 			dialog.publishingDraftId = ""
 		}
@@ -61,18 +73,27 @@ Kirigami.Dialog {
 			&& previewPath === "" && addonType === "" && tags.length === 0
 	}
 
+	// True when an existing item's form differs from what's on the Workshop
+	function hasChanges() {
+		return titleField.text !== item.title || descriptionField.text !== item.description
+			|| addonType !== originalType || !sameTags(tags, originalTags) || visibilityBox.currentIndex !== 0
+			|| contentKind !== "keep" || previewPath !== "" || changeNote.text.trim() !== ""
+	}
+
 	function saveDraft() {
 		const backend = applicationWindow().backend
-		if (isBlank()) {
-			// Emptying a draft and cancelling throws it away
+		if (creating ? isBlank() : !hasChanges()) {
+			// Emptying a draft, or undoing every change, and cancelling throws it away
 			if (draftId !== "")
 				backend.deleteDraft(draftId)
 			return
 		}
 		if (draftId === "")
-			draftId = Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36)
+			draftId = creating ? Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36) : "item-" + item.id
 		backend.saveDraft(JSON.stringify({
 			id: draftId,
+			// Set for changes to an existing item, which My Workshop shows on that item's card
+			itemId: creating ? "" : item.id,
 			saved: Math.floor(Date.now() / 1000),
 			title: titleField.text,
 			description: descriptionField.text,
@@ -81,28 +102,37 @@ Kirigami.Dialog {
 			visibility: visibilityBox.currentIndex,
 			content: contentKind,
 			contentPath: contentPath,
-			preview: previewPath
+			preview: previewPath,
+			changeNote: creating ? "" : changeNote.text
 		}))
 	}
 
-	// Picks up a draft saved by saveDraft
-	function openDraft(draft) {
-		openFor(null)
+	// Fills the form in from a draft saved by saveDraft
+	function applyDraft(draft) {
 		draftId = draft.id
 		titleField.text = draft.title || ""
 		descriptionField.text = draft.description || ""
 		addonType = types.includes(draft.type) ? draft.type : ""
 		tags = (draft.tags || []).filter(t => allTags.includes(t)).slice(0, 2)
 		visibilityBox.currentIndex = draft.visibility || 0
-		const contentIndex = contentBox.indexOfValue(draft.content || "folder")
-		contentBox.currentIndex = contentIndex < 0 ? 0 : contentIndex
+		const kinds = contentChoices.map(c => c.value)
+		contentKind = kinds.includes(draft.content) ? draft.content : kinds[0]
 		contentPath = draft.contentPath || ""
 		previewPath = draft.preview || ""
+		changeNote.text = draft.changeNote || ""
 	}
 
-	function openFor(workshopItem) {
+	// Picks up a new item's draft from its card on My Workshop
+	function openDraft(draft) {
+		openFor(null)
+		applyDraft(draft)
+	}
+
+	// Puts the form back to what the item has now (or empty for a new item)
+	function resetForm(workshopItem) {
 		item = workshopItem
 		draftId = ""
+		restoredDraftSaved = 0
 		submitted = false
 		const itemTags = workshopItem ? workshopItem.tags.map(t => t.toLowerCase()) : []
 		originalType = itemTags.find(t => types.includes(t)) || ""
@@ -112,18 +142,132 @@ Kirigami.Dialog {
 		titleField.text = workshopItem ? workshopItem.title : ""
 		descriptionField.text = workshopItem ? workshopItem.description : ""
 		visibilityBox.currentIndex = 0
-		contentBox.currentIndex = 0
+		contentKind = workshopItem ? "keep" : "folder"
 		contentPath = ""
 		previewPath = ""
 		changeNote.text = ""
+		addonsFilter = ""
+		source = "addons"
+		problem = ""
+	}
+
+	function openFor(workshopItem) {
+		resetForm(workshopItem)
 		descriptionTabs.currentIndex = 0
 		// A new item starts with its files, since choosing a folder fills in the rest
 		mainTabs.currentIndex = workshopItem ? 0 : 1
-		problem = ""
+		// Changes to this item that were closed without saving come back
+		if (workshopItem) {
+			const draft = JSON.parse(applicationWindow().backend.draftsJson).find(d => d.itemId === workshopItem.id)
+			if (draft) {
+				applyDraft(draft)
+				restoredDraftSaved = draft.saved || 0
+				if (contentKind !== "keep")
+					mainTabs.currentIndex = 1
+			}
+		}
+		refreshAddonsEntries()
 		open()
 	}
 
-	readonly property string contentKind: contentBox.currentValue || "keep"
+	// Throws away the picked-up changes and starts again from what's on the Workshop
+	function discardDraft() {
+		const id = draftId
+		const workshopItem = item
+		resetForm(workshopItem)
+		if (id !== "")
+			applicationWindow().backend.deleteDraft(id)
+	}
+
+	readonly property var contentChoices: (creating ? [] : [{ value: "keep", text: "Keep current files" }]).concat([
+		{ value: "folder", text: "Addon folder" },
+		{ value: "gma", text: "GMA file" }
+	])
+
+	function chooseContentKind(kind) {
+		if (kind === contentKind)
+			return
+		contentKind = kind
+		contentPath = ""
+		problem = ""
+		if (kind === "gma" && source === "saved")
+			source = "addons"
+	}
+
+	function refreshAddonsEntries() {
+		addonsEntries = JSON.parse(applicationWindow().backend.addonsDirEntries())
+	}
+
+	function baseName(path) {
+		return path.substring(path.lastIndexOf("/") + 1)
+	}
+
+	function isGmaPath(path) {
+		return /\.(gma|bin)$/i.test(path)
+	}
+
+	// The places the grid can show, with how many entries each has for the chosen kind
+	readonly property var sources: {
+		const list = [{ value: "addons", text: "garrysmod/addons", icon: "folder-games", count: sourceEntries("addons").length }]
+		if (contentKind === "folder")
+			list.push({ value: "saved", text: "Saved folders", icon: "bookmarks", count: sourceEntries("saved").length })
+		list.push({ value: "recent", text: "Recently used", icon: "document-open-recent", count: sourceEntries("recent").length })
+		return list
+	}
+
+	// Tiles for one source: {path, title, detail, warn}
+	function sourceEntries(which) {
+		const backend = applicationWindow().backend
+		if (which === "addons")
+			return addonsEntries.filter(e => e.kind === contentKind).map(e => ({
+				path: e.path,
+				title: e.title !== "" ? e.title : e.name,
+				detail: e.title !== "" ? e.name : "",
+				warn: e.kind === "folder" && !e.hasAddonJson ? "No addon.json" : "",
+				modified: e.modified
+			}))
+		const paths = which === "saved" ? JSON.parse(backend.projectsJson) : JSON.parse(backend.recentJson)
+		return paths.filter(path => isGmaPath(path) === (contentKind === "gma"))
+			.map(path => ({ path: path, title: baseName(path), detail: applicationWindow().parentDir(path), warn: "", modified: 0 }))
+	}
+
+	readonly property var gridEntries: {
+		if (contentKind === "keep")
+			return []
+		const filter = addonsFilter.trim().toLowerCase()
+		return sourceEntries(source).filter(e => filter === "" || e.title.toLowerCase().includes(filter) || e.path.toLowerCase().includes(filter))
+	}
+
+	// How many files and bytes the chosen folder or GMA would upload (see WorkshopTask.contentSummary)
+	readonly property var contentSummary: {
+		if (contentKind === "keep" || contentPath === "")
+			return null
+		const summary = task.contentSummary(contentPath)
+		return summary === "" ? null : JSON.parse(summary)
+	}
+
+	// Picks up a folder or GMA dropped on the Files tab, switching between folder and GMA to match
+	function dropContent(url) {
+		const path = applicationWindow().urlToPath(url)
+		const kind = isGmaPath(path) ? "gma" : "folder"
+		if (contentKind !== kind)
+			chooseContentKind(kind)
+		useContent(path)
+	}
+
+	// File pickers start next to the chosen file, or else in garrysmod/addons
+	function pickerStart() {
+		const path = contentPath !== "" ? applicationWindow().parentDir(contentPath) : applicationWindow().backend.addonsDir
+		return path !== "" ? applicationWindow().pathToUrl(path) : ""
+	}
+
+	function openContentPicker() {
+		const picker = contentKind === "folder" ? folderDialog : gmaDialog
+		const start = pickerStart()
+		if (start !== "")
+			picker.currentFolder = start
+		picker.open()
+	}
 
 	// Fill in what an addon folder or GMA says about itself
 	function useContent(path) {
@@ -212,11 +356,11 @@ Kirigami.Dialog {
 			request.type = addonType
 			request.tags = tags
 		}
-		// Keep the draft until Steam has the item, so a failed publish loses nothing
-		if (creating) {
-			saveDraft()
-			publishingDraftId = draftId
-		}
+		// Keep the draft until Steam has the item or the edit, so a failed upload loses nothing
+		saveDraft()
+		publishingDraftId = draftId
+		if (contentKind !== "keep")
+			applicationWindow().backend.addRecent(contentPath)
 		submitted = true
 		task.submit(JSON.stringify(request))
 		close()
@@ -276,9 +420,49 @@ Kirigami.Dialog {
 		font.capitalization: Font.AllUppercase
 	}
 
+	// One part of the Files tab's upload switch
+	component Segment: Controls.AbstractButton {
+		id: segment
+		leftPadding: Kirigami.Units.largeSpacing * 1.5
+		rightPadding: Kirigami.Units.largeSpacing * 1.5
+		topPadding: Kirigami.Units.smallSpacing * 1.5
+		bottomPadding: Kirigami.Units.smallSpacing * 1.5
+		hoverEnabled: true
+		Accessible.role: Accessible.RadioButton
+		Accessible.checked: checked
+		contentItem: Controls.Label {
+			text: segment.text
+			color: segment.checked ? "#ffffff" : segment.hovered ? Kirigami.Theme.textColor : "#a9a4c4"
+			font.weight: segment.checked ? Font.DemiBold : Font.Normal
+			horizontalAlignment: Text.AlignHCenter
+			verticalAlignment: Text.AlignVCenter
+		}
+		background: Rectangle {
+			radius: height / 2
+			color: segment.checked ? "#6a5cff" : segment.hovered ? "#221f30" : "transparent"
+			border.width: segment.visualFocus ? 2 : 0
+			border.color: "#20c5ff"
+		}
+	}
+
 	ColumnLayout {
 		spacing: Kirigami.Units.largeSpacing
 
+		// Changes to this item that were closed without saving, picked up again
+		Kirigami.InlineMessage {
+			Layout.fillWidth: true
+			type: Kirigami.MessageType.Information
+			visible: !dialog.creating && dialog.restoredDraftSaved > 0
+			text: "Picked up the changes you didn't save on "
+				+ new Date(dialog.restoredDraftSaved * 1000).toLocaleString(Qt.locale(), Locale.ShortFormat) + "."
+			actions: [
+				Kirigami.Action {
+					text: "Discard changes"
+					icon.name: "edit-undo"
+					onTriggered: dialog.discardDraft()
+				}
+			]
+		}
 		Kirigami.InlineMessage {
 			Layout.fillWidth: true
 			type: Kirigami.MessageType.Warning
@@ -602,69 +786,342 @@ Kirigami.Dialog {
 						}
 					}
 
-					// Where the addon's files come from
+					// Where the addon's files come from: a switch, then a grid of what's in garrysmod/addons
+					// (or saved / recently used) with a drop box under it
 					ColumnLayout {
 						spacing: Kirigami.Units.largeSpacing
 
-						ColumnLayout {
+						RowLayout {
 							Layout.fillWidth: true
-							spacing: Kirigami.Units.smallSpacing
-							SectionLabel {
-								text: "Upload"
+							spacing: Kirigami.Units.largeSpacing
+
+							Rectangle {
+								implicitWidth: segments.implicitWidth + 6
+								implicitHeight: segments.implicitHeight + 6
+								radius: height / 2
+								color: applicationWindow().rainbow.sidebar
+								border.color: applicationWindow().rainbow.border
+								Accessible.role: Accessible.Grouping
+								Accessible.name: "Upload"
+
+								Row {
+									id: segments
+									anchors.centerIn: parent
+									Repeater {
+										model: dialog.contentChoices
+										delegate: Segment {
+											required property var modelData
+											text: modelData.text
+											checked: dialog.contentKind === modelData.value
+											onClicked: dialog.chooseContentKind(modelData.value)
+										}
+									}
+								}
 							}
-							Controls.ComboBox {
-								id: contentBox
+							Item {
 								Layout.fillWidth: true
-								textRole: "text"
-								valueRole: "value"
-								model: (dialog.creating ? [] : [{ text: "Keep the files that are on the Workshop", value: "keep" }]).concat([
-									{ text: "Pack and upload an addon folder", value: "folder" },
-									{ text: "Upload a GMA file", value: "gma" }
-								])
-								onActivated: {
-									dialog.contentPath = ""
-									dialog.problem = ""
+							}
+							Kirigami.SearchField {
+								Layout.preferredWidth: Kirigami.Units.gridUnit * 10
+								visible: dialog.contentKind !== "keep"
+								text: dialog.addonsFilter
+								placeholderText: "Search addons…"
+								onTextChanged: dialog.addonsFilter = text
+							}
+						}
+
+						RowLayout {
+							Layout.fillWidth: true
+							Layout.fillHeight: true
+							visible: dialog.contentKind !== "keep"
+							spacing: Kirigami.Units.largeSpacing
+
+							// Where to look
+							ColumnLayout {
+								Layout.preferredWidth: Kirigami.Units.gridUnit * 9
+								Layout.fillHeight: true
+								spacing: Kirigami.Units.smallSpacing
+
+								SectionLabel {
+									text: "Look in"
+								}
+								Repeater {
+									model: dialog.sources
+									delegate: Controls.ItemDelegate {
+										id: sourceItem
+										required property var modelData
+										Layout.fillWidth: true
+										highlighted: dialog.source === modelData.value
+										icon.name: modelData.icon
+										text: modelData.text
+										onClicked: dialog.source = modelData.value
+										contentItem: RowLayout {
+											spacing: Kirigami.Units.smallSpacing * 2
+											Kirigami.Icon {
+												source: sourceItem.icon.name
+												implicitWidth: Kirigami.Units.iconSizes.small
+												implicitHeight: implicitWidth
+											}
+											Controls.Label {
+												Layout.fillWidth: true
+												text: sourceItem.text
+												elide: Text.ElideRight
+											}
+											Controls.Label {
+												text: sourceItem.modelData.count
+												color: "#a9a4c4"
+												font: Kirigami.Theme.smallFont
+											}
+										}
+									}
+								}
+								Item {
+									Layout.fillHeight: true
+								}
+								RowLayout {
+									spacing: 0
+									Controls.ToolButton {
+										icon.name: "view-refresh"
+										text: "Look again"
+										display: Controls.AbstractButton.IconOnly
+										Controls.ToolTip.text: "Look in garrysmod/addons again"
+										Controls.ToolTip.visible: hovered
+										onClicked: dialog.refreshAddonsEntries()
+									}
+									Controls.ToolButton {
+										icon.name: "document-open-folder"
+										text: "Open garrysmod/addons"
+										display: Controls.AbstractButton.IconOnly
+										enabled: applicationWindow().backend.addonsDir !== ""
+										Controls.ToolTip.text: text
+										Controls.ToolTip.visible: hovered
+										onClicked: Qt.openUrlExternally(applicationWindow().pathToUrl(applicationWindow().backend.addonsDir))
+									}
+								}
+							}
+
+							ColumnLayout {
+								Layout.fillWidth: true
+								Layout.fillHeight: true
+								spacing: Kirigami.Units.largeSpacing
+
+								// The addons as tiles, scrolling once there are more than fit
+								Controls.ScrollView {
+									id: tileScroll
+									Layout.fillWidth: true
+									Layout.fillHeight: true
+									Layout.minimumHeight: Kirigami.Units.gridUnit * 7
+									Controls.ScrollBar.horizontal.policy: Controls.ScrollBar.AlwaysOff
+
+									GridView {
+										id: tiles
+										clip: true
+										model: dialog.gridEntries
+										cellWidth: Math.floor(tileScroll.availableWidth / 3)
+										cellHeight: Kirigami.Units.gridUnit * 6.5
+
+										delegate: Controls.AbstractButton {
+											id: tile
+											required property var modelData
+											required property int index
+											readonly property bool chosen: dialog.contentPath === modelData.path
+											readonly property color accent: applicationWindow().rainbow.color(index)
+											width: GridView.view.cellWidth
+											height: GridView.view.cellHeight
+											padding: Kirigami.Units.smallSpacing
+											hoverEnabled: true
+											onClicked: dialog.useContent(modelData.path)
+											Accessible.name: modelData.title
+											Controls.ToolTip.text: modelData.path
+											Controls.ToolTip.visible: hovered
+											Controls.ToolTip.delay: Kirigami.Units.toolTipDelay
+
+											contentItem: Rectangle {
+												radius: Kirigami.Units.smallSpacing * 2
+												color: applicationWindow().rainbow.card
+												border.width: tile.chosen || tile.hovered || tile.visualFocus ? 2 : 1
+												border.color: tile.chosen || tile.hovered || tile.visualFocus ? tile.accent : applicationWindow().rainbow.border
+												clip: true
+
+												Rectangle {
+													id: splash
+													anchors.left: parent.left
+													anchors.right: parent.right
+													anchors.top: parent.top
+													anchors.margins: parent.border.width
+													height: parent.height * 0.5
+													radius: Kirigami.Units.smallSpacing * 2
+													gradient: Gradient {
+														orientation: Gradient.Vertical
+														GradientStop { position: 0; color: tile.accent }
+														GradientStop { position: 1; color: applicationWindow().rainbow.card }
+													}
+													Kirigami.Icon {
+														anchors.centerIn: parent
+														source: dialog.contentKind === "folder" ? "folder" : "application-x-archive"
+														width: Kirigami.Units.iconSizes.smallMedium
+														height: width
+													}
+												}
+												Rectangle {
+													anchors.top: parent.top
+													anchors.right: parent.right
+													anchors.margins: Kirigami.Units.smallSpacing * 2
+													visible: tile.chosen
+													width: Kirigami.Units.iconSizes.smallMedium
+													height: width
+													radius: width / 2
+													color: "#2ee86b"
+													Kirigami.Icon {
+														anchors.centerIn: parent
+														source: "checkmark"
+														width: Kirigami.Units.iconSizes.small
+														height: width
+														color: "#0f0e17"
+														isMask: true
+													}
+												}
+												ColumnLayout {
+													anchors.left: parent.left
+													anchors.right: parent.right
+													anchors.top: splash.bottom
+													anchors.margins: Kirigami.Units.smallSpacing * 2
+													spacing: 0
+													Controls.Label {
+														Layout.fillWidth: true
+														text: tile.modelData.title
+														font.weight: Font.DemiBold
+														elide: Text.ElideRight
+													}
+													Controls.Label {
+														Layout.fillWidth: true
+														text: tile.modelData.warn !== "" ? tile.modelData.warn
+															: tile.modelData.modified > 0 ? new Date(tile.modelData.modified * 1000).toLocaleDateString(Qt.locale(), Locale.ShortFormat)
+															: tile.modelData.detail
+														color: tile.modelData.warn !== "" ? "#ffd400" : "#a9a4c4"
+														font: Kirigami.Theme.smallFont
+														elide: Text.ElideMiddle
+													}
+												}
+											}
+										}
+
+										Kirigami.PlaceholderMessage {
+											anchors.centerIn: parent
+											width: parent.width - Kirigami.Units.gridUnit * 2
+											visible: tiles.count === 0
+											text: dialog.addonsFilter.trim() !== "" ? "Nothing matches"
+												: dialog.source === "recent" ? "Nothing uploaded from here yet"
+												: dialog.source === "saved" ? "No saved addon folders"
+												: applicationWindow().backend.addonsDir === "" ? "Garry's Mod wasn't found"
+												: dialog.contentKind === "folder" ? "No addon folders in garrysmod/addons" : "No GMAs in garrysmod/addons"
+											explanation: dialog.source === "addons" && applicationWindow().backend.addonsDir === "" && dialog.addonsFilter.trim() === ""
+												? "Start Steam so gmpublisher can find it, or drop the files below." : ""
+										}
+									}
+								}
+
+								// Drag an addon folder or GMA in from the file manager, or browse for one
+								DropArea {
+									id: dropBox
+									Layout.fillWidth: true
+									Layout.preferredHeight: Kirigami.Units.gridUnit * 4.5
+									keys: ["text/uri-list"]
+									onDropped: drop => {
+										if (drop.hasUrls && drop.urls.length > 0) {
+											dialog.dropContent(drop.urls[0])
+											drop.accept(Qt.CopyAction)
+										}
+									}
+
+									Rectangle {
+										anchors.fill: parent
+										radius: Kirigami.Units.largeSpacing
+										color: dropBox.containsDrag ? "#221f30" : "#141320"
+										border.width: 2
+										border.color: dropBox.containsDrag ? "#8f85ff" : applicationWindow().rainbow.border
+
+										RowLayout {
+											anchors.centerIn: parent
+											spacing: Kirigami.Units.largeSpacing
+											Kirigami.Icon {
+												source: "document-import"
+												implicitWidth: Kirigami.Units.iconSizes.medium
+												implicitHeight: implicitWidth
+												color: "#8f85ff"
+												isMask: true
+											}
+											ColumnLayout {
+												spacing: 0
+												Controls.Label {
+													text: dropBox.containsDrag ? "Let go to use it"
+														: dialog.contentKind === "folder" ? "Drop an addon folder here" : "Drop a GMA here"
+													font.weight: Font.DemiBold
+												}
+												Controls.Label {
+													text: "or browse, starting in garrysmod/addons"
+													color: "#a9a4c4"
+													font: Kirigami.Theme.smallFont
+												}
+											}
+											Controls.Button {
+												text: "Browse…"
+												icon.name: dialog.contentKind === "folder" ? "folder-open" : "document-open"
+												onClicked: dialog.openContentPicker()
+											}
+										}
+									}
 								}
 							}
 						}
 
-						// The chosen folder or GMA
+						// What will be uploaded
 						Rectangle {
 							Layout.fillWidth: true
-							visible: dialog.contentKind !== "keep"
-							implicitHeight: sourceRow.implicitHeight + Kirigami.Units.largeSpacing * 2
+							visible: dialog.contentKind !== "keep" && dialog.contentPath !== ""
+							implicitHeight: summaryRow.implicitHeight + Kirigami.Units.largeSpacing * 2
 							radius: Kirigami.Units.smallSpacing
 							color: applicationWindow().rainbow.card
 							border.color: applicationWindow().rainbow.border
 
 							RowLayout {
-								id: sourceRow
+								id: summaryRow
 								anchors.fill: parent
 								anchors.margins: Kirigami.Units.largeSpacing
 								spacing: Kirigami.Units.largeSpacing
-
 								Kirigami.Icon {
-									source: dialog.contentKind === "folder" ? "folder" : "application-x-archive"
-									implicitWidth: Kirigami.Units.iconSizes.medium
+									source: dialog.contentSummary && dialog.contentSummary.notAllowed > 0 ? "dialog-warning" : "checkmark"
+									implicitWidth: Kirigami.Units.iconSizes.small
 									implicitHeight: implicitWidth
+									color: dialog.contentSummary && dialog.contentSummary.notAllowed > 0 ? "#ffd400" : "#2ee86b"
+									isMask: true
 								}
-								ColumnLayout {
+								Controls.Label {
 									Layout.fillWidth: true
-									spacing: 0
-									SectionLabel {
-										text: dialog.contentKind === "folder" ? "Addon folder" : "GMA file"
-									}
-									Controls.Label {
-										Layout.fillWidth: true
-										text: dialog.contentPath || "None chosen"
-										elide: Text.ElideMiddle
-										opacity: dialog.contentPath === "" ? 0.7 : 1
+									textFormat: Text.StyledText
+									elide: Text.ElideRight
+									text: {
+										const summary = dialog.contentSummary
+										let line = "Uploading <b>" + dialog.baseName(dialog.contentPath).replace(/&/g, "&amp;").replace(/</g, "&lt;") + "</b>"
+										if (!summary)
+											return line
+										line += "<font color=\"#a9a4c4\"> · " + summary.files + (summary.files === 1 ? " file" : " files")
+											+ " · " + applicationWindow().formatSize(summary.size)
+										if (summary.leftOut > 0)
+											line += " · " + summary.leftOut + " left out"
+										line += "</font>"
+										if (summary.notAllowed > 0)
+											line += "<font color=\"#ffd400\"> · " + summary.notAllowed + (summary.notAllowed === 1 ? " file" : " files") + " Garry's Mod won't allow</font>"
+										return line
 									}
 								}
-								Controls.Button {
-									text: "Choose…"
-									icon.name: dialog.contentKind === "folder" ? "folder-open" : "document-open"
-									onClicked: (dialog.contentKind === "folder" ? folderDialog : gmaDialog).open()
+								Controls.ToolButton {
+									icon.name: "edit-clear"
+									text: "Clear"
+									display: Controls.AbstractButton.IconOnly
+									Controls.ToolTip.text: "Don't use these files"
+									Controls.ToolTip.visible: hovered
+									onClicked: dialog.contentPath = ""
 								}
 							}
 						}
@@ -673,15 +1130,17 @@ Kirigami.Dialog {
 							Layout.fillWidth: true
 							wrapMode: Text.Wrap
 							color: applicationWindow().rainbow.muted
+							font: dialog.contentKind === "keep" ? Kirigami.Theme.defaultFont : Kirigami.Theme.smallFont
 							text: dialog.contentKind === "keep"
 								? "Only the details you change are sent to Steam. The addon's files stay as they are."
 								: dialog.contentKind === "folder"
-									? "The folder is packed into a GMA first. Files Garry's Mod doesn't allow, and anything matching the \"ignore\" list in its addon.json, are left out. Choosing a folder also fills in the type and tags from its addon.json."
+									? "The folder is packed into a GMA first. Files Garry's Mod doesn't allow, and anything matching the \"ignore\" list in its addon.json, are left out. Picking a folder fills in the type and tags from its addon.json."
 									: "The GMA is uploaded as it is. Its type and tags are filled in from the file."
 						}
 
 						Item {
 							Layout.fillHeight: true
+							visible: dialog.contentKind === "keep"
 						}
 					}
 				}
