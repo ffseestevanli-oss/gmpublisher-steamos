@@ -837,8 +837,11 @@ Kirigami.Dialog {
 							spacing: Kirigami.Units.largeSpacing
 
 							// Where to look
+							// A layout fills by default, which let this narrow column take the grid's room
 							ColumnLayout {
+								Layout.fillWidth: false
 								Layout.preferredWidth: Kirigami.Units.gridUnit * 9
+								Layout.maximumWidth: Kirigami.Units.gridUnit * 9
 								Layout.fillHeight: true
 								spacing: Kirigami.Units.smallSpacing
 
@@ -902,6 +905,7 @@ Kirigami.Dialog {
 
 							ColumnLayout {
 								Layout.fillWidth: true
+								Layout.preferredWidth: Kirigami.Units.gridUnit * 30
 								Layout.fillHeight: true
 								spacing: Kirigami.Units.largeSpacing
 
@@ -990,6 +994,7 @@ Kirigami.Dialog {
 													Controls.Label {
 														Layout.fillWidth: true
 														text: tile.modelData.title
+														color: applicationWindow().rainbow.text
 														font.weight: Font.DemiBold
 														elide: Text.ElideRight
 													}
@@ -1026,7 +1031,11 @@ Kirigami.Dialog {
 									id: dropBox
 									Layout.fillWidth: true
 									Layout.preferredHeight: Kirigami.Units.gridUnit * 4.5
-									keys: ["text/uri-list"]
+									// Only drags carrying files, such as from Dolphin or the Steam Deck's file manager
+									onEntered: drag => {
+										if (!drag.hasUrls)
+											drag.accepted = false
+									}
 									onDropped: drop => {
 										if (drop.hasUrls && drop.urls.length > 0) {
 											dialog.dropContent(drop.urls[0])
@@ -1056,6 +1065,7 @@ Kirigami.Dialog {
 												Controls.Label {
 													text: dropBox.containsDrag ? "Let go to use it"
 														: dialog.contentKind === "folder" ? "Drop an addon folder here" : "Drop a GMA here"
+													color: applicationWindow().rainbow.text
 													font.weight: Font.DemiBold
 												}
 												Controls.Label {
@@ -1100,6 +1110,7 @@ Kirigami.Dialog {
 									Layout.fillWidth: true
 									textFormat: Text.StyledText
 									elide: Text.ElideRight
+									color: applicationWindow().rainbow.text
 									text: {
 										const summary = dialog.contentSummary
 										let line = "Uploading <b>" + dialog.baseName(dialog.contentPath).replace(/&/g, "&amp;").replace(/</g, "&lt;") + "</b>"
