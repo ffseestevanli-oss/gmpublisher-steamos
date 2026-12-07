@@ -10,8 +10,11 @@ Kirigami.ScrollablePage {
 
 	readonly property var backend: applicationWindow().backend
 	readonly property var items: JSON.parse(backend.myItemsJson)
+	readonly property var allDrafts: JSON.parse(backend.draftsJson)
 	// New items that were cancelled before publishing, shown first with a Draft badge
-	readonly property var drafts: JSON.parse(backend.draftsJson).map(d => Object.assign({}, d, { draft: true, title: d.title || "" }))
+	readonly property var drafts: allDrafts.filter(d => !d.itemId).map(d => Object.assign({}, d, { draft: true, title: d.title || "" }))
+	// IDs of published items with unsaved changes, which the editor picks up again
+	readonly property var editedIds: allDrafts.filter(d => d.itemId).map(d => d.itemId)
 	readonly property var visibilityNames: ({ "public": "Public", "friends": "Friends only", "unlisted": "Unlisted", "private": "Private" })
 	readonly property var rainbow: applicationWindow().rainbow
 	property string filter: ""
@@ -202,6 +205,24 @@ Kirigami.ScrollablePage {
 					}
 					Controls.Label {
 						anchors.top: parent.top
+						anchors.left: parent.left
+						anchors.margins: Kirigami.Units.smallSpacing * 2
+						visible: !card.isDraft && page.editedIds.includes(card.modelData.id)
+						leftPadding: Kirigami.Units.smallSpacing * 2
+						rightPadding: Kirigami.Units.smallSpacing * 2
+						topPadding: Kirigami.Units.smallSpacing / 2
+						bottomPadding: Kirigami.Units.smallSpacing / 2
+						text: "Unsaved changes"
+						color: "#9fd4ff"
+						font.pixelSize: Kirigami.Theme.smallFont.pixelSize
+						font.weight: Font.Bold
+						background: Rectangle {
+							radius: height / 2
+							color: Qt.rgba(15 / 255, 14 / 255, 23 / 255, 0.8)
+						}
+					}
+					Controls.Label {
+						anchors.top: parent.top
 						anchors.right: parent.right
 						anchors.margins: Kirigami.Units.smallSpacing * 2
 						leftPadding: Kirigami.Units.smallSpacing * 2
@@ -257,7 +278,8 @@ Kirigami.ScrollablePage {
 						text: "Edit…"
 						display: Controls.AbstractButton.IconOnly
 						enabled: !task.busy
-						Controls.ToolTip.text: card.isDraft ? "Continue this draft" : "Edit or update"
+						Controls.ToolTip.text: card.isDraft ? "Continue this draft"
+							: page.editedIds.includes(card.modelData.id) ? "Continue your unsaved changes" : "Edit or update"
 						Controls.ToolTip.visible: hovered
 						onClicked: page.openCard(card.modelData)
 					}
@@ -309,7 +331,7 @@ Kirigami.ScrollablePage {
 				: "You haven't published any addons yet"
 			explanation: !page.backend.connected
 				? "Start Steam and sign in to see the addons you've published."
-				: page.filter !== "" ? "" : "Choose New item to publish an addon folder or a GMA. If you cancel, it's kept here as a draft."
+				: page.filter !== "" ? "" : "Choose New item to publish an addon folder or a GMA. If you cancel, it's kept here as a draft, and so are changes you don't save to an item."
 		}
 	}
 }

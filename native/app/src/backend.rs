@@ -17,6 +17,8 @@ pub mod qobject {
 		#[qproperty(QString, persona_name)]
 		#[qproperty(QString, avatar_path)]
 		#[qproperty(QString, gmod_dir)]
+		// garrysmod/addons inside gmod_dir, where file pickers start. Empty when Garry's Mod wasn't found.
+		#[qproperty(QString, addons_dir)]
 		#[qproperty(i32, subscribed_items)]
 		#[qproperty(bool, connected)]
 		// JSON array of installed addons (see library::InstalledAddon)
@@ -56,6 +58,10 @@ pub mod qobject {
 
 		#[qinvokable]
 		fn delete_draft(self: Pin<&mut Backend>, id: &QString);
+
+		// JSON array of the folders and GMAs in addons_dir (see gmod::AddonsDirEntry), newest first
+		#[qinvokable]
+		fn addons_dir_entries(self: &Backend) -> QString;
 	}
 
 	impl cxx_qt::Threading for Backend {}
@@ -75,6 +81,7 @@ pub struct BackendRust {
 	persona_name: QString,
 	avatar_path: QString,
 	gmod_dir: QString,
+	addons_dir: QString,
 	subscribed_items: i32,
 	connected: bool,
 	installed_json: QString,
@@ -91,12 +98,14 @@ pub struct BackendRust {
 
 impl Default for BackendRust {
 	fn default() -> Self {
+		let gmod_dir = gmod::locate();
 		Self {
 			steam_status: QString::from("Connecting to Steam…"),
 			persona: QString::default(),
 			persona_name: QString::default(),
 			avatar_path: QString::default(),
-			gmod_dir: QString::from(gmod::locate().map(|p| p.display().to_string()).unwrap_or_default().as_str()),
+			addons_dir: QString::from(addons_dir_of(gmod_dir.as_deref()).as_str()),
+			gmod_dir: QString::from(gmod_dir.map(|p| p.display().to_string()).unwrap_or_default().as_str()),
 			subscribed_items: -1,
 			connected: false,
 			installed_json: QString::from("[]"),
@@ -111,6 +120,10 @@ impl Default for BackendRust {
 			started: false,
 		}
 	}
+}
+
+fn addons_dir_of(gmod_dir: Option<&std::path::Path>) -> String {
+	gmod_dir.and_then(gmod::addons_dir).map(|p| p.display().to_string()).unwrap_or_default()
 }
 
 fn json<T: serde::Serialize + ?Sized>(value: &T) -> String {
@@ -142,6 +155,7 @@ impl qobject::Backend {
 					backend.as_mut().set_subscribed_items(info.subscribed_items as i32);
 					let found_gmod = backend.gmod_dir().is_empty() && info.gmod_dir.is_some();
 					if let Some(dir) = info.gmod_dir {
+						backend.as_mut().set_addons_dir(QString::from(addons_dir_of(Some(&dir)).as_str()));
 						backend.as_mut().set_gmod_dir(QString::from(dir.display().to_string().as_str()));
 					}
 					backend.as_mut().set_connected(true);
@@ -221,6 +235,14 @@ impl qobject::Backend {
 		let id = id.to_string();
 		let drafts = settings::drafts().into_iter().filter(|d| d.get("id").and_then(|i| i.as_str()) != Some(id.as_str())).collect();
 		self.save_drafts(drafts);
+	}
+
+	fn addons_dir_entries(&self) -> QString {
+		let dir = self.addons_dir().to_string();
+		if dir.is_empty() {
+			return QString::from("[]");
+		}
+		QString::from(json(&gmod::addons_dir_entries(std::path::Path::new(&dir))).as_str())
 	}
 
 	fn save_drafts(self: Pin<&mut Self>, drafts: Vec<serde_json::Value>) {
