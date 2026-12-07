@@ -127,7 +127,7 @@ Kirigami.Dialog {
 	}
 
 	// Puts the form back to what the item has now (or empty for a new item)
-	function reset(workshopItem) {
+	function resetForm(workshopItem) {
 		item = workshopItem
 		draftId = ""
 		restoredDraftSaved = 0
@@ -149,7 +149,7 @@ Kirigami.Dialog {
 	}
 
 	function openFor(workshopItem) {
-		reset(workshopItem)
+		resetForm(workshopItem)
 		descriptionTabs.currentIndex = 0
 		// A new item starts with its files, since choosing a folder fills in the rest
 		mainTabs.currentIndex = workshopItem ? 0 : 1
@@ -171,7 +171,7 @@ Kirigami.Dialog {
 	function discardDraft() {
 		const id = draftId
 		const workshopItem = item
-		reset(workshopItem)
+		resetForm(workshopItem)
 		if (id !== "")
 			applicationWindow().backend.deleteDraft(id)
 	}
